@@ -3,6 +3,7 @@ import type { PluginNotice } from "@frogg/plugin-api";
 import type { Job } from "../client/runners.mjs";
 import type { Sent } from "./history.ts";
 import type { WorkerJob } from "./jobs.ts";
+import { open, ownFields, ownNote, ownValues, type Own } from "./own-settings.ts";
 import type { ToolState } from "./toolbox.ts";
 import type { OfferState } from "./worker-app.ts";
 
@@ -41,6 +42,8 @@ export interface Computer {
   /** What its owner allows now. `slots`, `builds` and `ci` are what is left after the settings. */
   /** Whether it can run without a sandbox, and whether its owner lets Frogg turn it off. */
   sandbox?: { known: boolean; mayTurnOff: boolean };
+  /** Its own settings, as it last said them. Missing from older hubs. */
+  own?: Own;
   offers?: { slots: number; builds: boolean; ci: boolean };
 }
 
@@ -291,13 +294,21 @@ function dialog(c: Computer, jobs: WorkerJob[]) {
     c.connected && `- **Its owner allows now:** ${takes.join(", ") || "nothing"}`,
     c.connected && c.why && `- **Right now:** ${c.why}`,
     `- **Sandbox:** ${sandboxNote(c)}`,
+    ownNote(c),
   ];
+  // Headings only matter once there are fields of both.
+  const group = open(c) ? { group: "What this host gives it" } : {};
   const kind = (key: string, title: string, allowed: boolean) => ({
     key,
     title,
     type: "boolean",
+    ...group,
     ...(c.connected && !allowed
-      ? { description: "Its owner doesn't allow these now, in Frogg Worker on that PC." }
+      ? {
+          description: open(c)
+            ? "That PC doesn't take these now. See below."
+            : "Its owner doesn't allow these now, in Frogg Worker on that PC.",
+        }
       : {}),
   });
   return {
@@ -307,20 +318,23 @@ function dialog(c: Computer, jobs: WorkerJob[]) {
         key: "name",
         title: "Name",
         type: "string",
+        ...group,
         description: "Shown in Frogg. Empty: the PC's own name.",
       },
       {
         key: "paused",
         title: "Pause",
         type: "boolean",
+        ...group,
         description: "It gets no new jobs from this host. Those it runs go on.",
       },
       // Whether there is room for one now says nothing about whether they are allowed.
       kind("browsers", "Browsers", true),
       kind("builds", "Builds", builds),
       kind("ci", "CI jobs", ci),
+      ...ownFields(c),
     ],
-    values: set,
+    values: { ...set, ...ownValues(c) },
     actions: sandboxActions(c),
     method: "workers.settings",
     params: { code: c.code },

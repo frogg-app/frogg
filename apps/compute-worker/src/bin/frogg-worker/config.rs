@@ -1,6 +1,8 @@
-//! Owner settings. They live on this PC only; the daemon can't change them, but for the sandbox where the
-//! owner allows that.
+//! Owner settings. They live on this PC. People in Frogg can change the limits and job types too, and the
+//! sandbox where the owner allows that.
+use compute_worker::frame::REMOTE_SETTINGS;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::{fs, io, path::PathBuf};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -99,6 +101,46 @@ impl Config {
         let changed = self.no_sandbox == on;
         self.no_sandbox = !on;
         Ok(changed)
+    }
+
+    /// What Frogg sees and can change.
+    pub fn remote(&self) -> BTreeMap<&'static str, u32> {
+        let all = serde_json::to_value(self).unwrap_or_default();
+        let number = |v: &serde_json::Value| match v.as_bool() {
+            Some(on) => on.into(),
+            None => v.as_u64().unwrap_or(0) as u32,
+        };
+        REMOTE_SETTINGS.map(|k| (k, number(&all[k]))).into()
+    }
+
+    /// Takes what Frogg asked for, all of it or nothing. Gives what changed, in words.
+    pub fn ask_settings(&mut self, asked: &[u8]) -> Result<Vec<String>, &'static str> {
+        let asked: BTreeMap<String, u32> =
+            serde_json::from_slice(asked).map_err(|_| "what Frogg sent makes no sense")?;
+        let mut new = self.clone();
+        for (key, value) in &asked {
+            let known = match key.as_str() {
+                "acceptBuilds" => {
+                    new.accept_builds = *value != 0;
+                    true
+                }
+                "acceptCi" => {
+                    new.accept_ci = *value != 0;
+                    true
+                }
+                k => REMOTE_SETTINGS.contains(&k) && new.set(k, *value),
+            };
+            if !known {
+                return Err("Frogg can't change that one");
+            }
+        }
+        let (old, now) = (self.remote(), new.remote());
+        let changed = now.iter().filter(|(k, v)| old[*k] != **v);
+        let words = changed
+            .map(|(k, v)| format!("{k} {} to {v}", old[k]))
+            .collect();
+        *self = new;
+        Ok(words)
     }
 
     /// What the settings page shows, by the same names. Never the pairing link.
@@ -211,6 +253,28 @@ mod tests {
         assert_eq!(c.ask_sandbox(false), Ok(false));
         c.remote_sandbox = false;
         assert!(c.ask_sandbox(true) == Ok(true) && !c.no_sandbox);
+    }
+
+    #[test]
+    fn frogg_changes_only_limits_and_job_types() {
+        let mut c = Config::default();
+        let ask = br#"{"idleCpuPercent":95,"acceptCi":1,"idleBrowsers":99}"#;
+        let said = c.ask_settings(ask).unwrap();
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert!(c.accept_ci && c.idle_cpu_percent == 95 && c.idle_browsers == 16);
+        assert!(c.ask_settings(ask).unwrap().is_empty());
+        for key in ["noSandbox", "remoteSandbox", "autoUpdate", "link"] {
+            let bad = format!(r#"{{"idleCpuPercent":20,"{key}":1}}"#);
+            assert!(c.ask_settings(bad.as_bytes()).is_err(), "{key}");
+            assert!(!c.remote().contains_key(key));
+        }
+        assert!(
+            c.ask_settings(b"[]").is_err() && c.ask_settings(br#"{"idleMinutes":-1}"#).is_err()
+        );
+        assert_eq!(c.idle_cpu_percent, 95);
+        // Each name is one the settings have.
+        let all = serde_json::to_value(&c).unwrap();
+        assert!(REMOTE_SETTINGS.iter().all(|k| all.get(k).is_some()));
     }
 
     #[test]

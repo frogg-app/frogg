@@ -15,6 +15,7 @@ pub mod plugins;
 pub mod plugins_client;
 pub mod plugins_detail;
 pub mod plugins_hub;
+mod plugins_updates;
 pub mod prs;
 pub mod scm;
 pub mod search;

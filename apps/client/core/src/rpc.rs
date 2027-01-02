@@ -2878,6 +2878,22 @@ impl DaemonClient {
         )
         .await
     }
+    /// Installs a published version in place of this plugin's dev link.
+    pub async fn plugins_replace_dev_link(
+        &self,
+        id: &str,
+        repo_url: &str,
+        granted_capabilities: &[String],
+        version: &str,
+    ) -> Result<outbound::PluginsInstallResponsePayload> {
+        self.plugin(
+            "plugins.install.request",
+            json!({ "id": id, "repoUrl": repo_url, "grantedCapabilities": granted_capabilities,
+                "version": version, "replaceDevLink": true }),
+            Some(120_000),
+        )
+        .await
+    }
     pub async fn plugins_uninstall(
         &self,
         id: &str,

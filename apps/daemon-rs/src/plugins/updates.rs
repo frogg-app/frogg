@@ -125,21 +125,24 @@ impl IndexCache {
             .map_or(true, |c| c.at.elapsed() >= INDEX_TTL)
     }
 
-    pub fn put(&self, url: &str, index: Option<Index>) {
-        self.put_result(url, index.ok_or_else(String::new));
-    }
-
+    /// A failed fetch keeps the last verified index and its time, and records the error: updates
+    /// that were known stay known while a source can't be reached.
     pub fn put_result(&self, url: &str, r: Result<Index, String>) {
-        let (index, error) = match r {
-            Ok(i) => (Some(i), None),
-            Err(e) => (None, Some(e).filter(|e| !e.is_empty())),
+        let mut entries = self.entries.lock().unwrap();
+        let now = SystemTime::now();
+        let (index, fetched_at, error) = match r {
+            Ok(i) => (Some(i), now, None),
+            Err(e) => match entries.remove(url) {
+                Some(old) if old.index.is_some() => (old.index, old.fetched_at, Some(e)),
+                _ => (None, now, Some(e)),
+            },
         };
-        self.entries.lock().unwrap().insert(
+        entries.insert(
             url.to_string(),
             Cached {
                 index,
                 at: Instant::now(),
-                fetched_at: SystemTime::now(),
+                fetched_at,
                 error,
             },
         );
@@ -635,7 +638,7 @@ mod tests {
         assert_eq!(index["frogg.discord"].len(), 4);
         let cache = IndexCache::default();
         assert!(cache.stale("u"));
-        cache.put("u", Some(index));
+        cache.put_result("u", Ok(index));
         assert!(!cache.stale("u"));
         assert_eq!(
             cache

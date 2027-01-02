@@ -111,8 +111,7 @@ logged to `plugins/audit.jsonl` in the host's Frogg home, with the outside ident
 ### Plugins in Frogg Next
 
 Frogg Next's **Plugins** tool shows plugins as cards under **Installed**, **Browse** and
-**Updates**, with a filter for host and client plugins. Opening it checks your sources for updates;
-the refresh button checks again. Select a card to open the plugin's page. A plugin can add tabs of
+**Updates**, with a filter for host and client plugins. Select a card to open the plugin's page. A plugin can add tabs of
 its own and choose the order of all of them, and then the first tab opens with it. It can't hide the
 tabs Frogg adds:
 
@@ -142,6 +141,26 @@ tabs Frogg adds:
 every plugin whatever its own switch says, and whether plugins update themselves (**Off**, **Brand
 sources** or **All**). Updates that ask for new permissions always wait for you. The same page lists
 your sources and picks the target **Browse** opens on.
+
+#### Updates
+
+The host reads your sources a minute after it starts and then every hour, and again when you open
+**Plugins** if the last read is more than ten minutes old. When something is due, a prompt at the top
+of the page says so:
+
+- **Update all** updates everything that needs no answer from you. Plugins that ask for new
+  permissions stay listed, each with its own button.
+- **Check now** reads the sources right away. If one can't be read, the page names it and the reason
+  and keeps the updates it knew of.
+- A new version that doesn't start is taken back: the version you had runs again, and the plugin's
+  card says what went wrong. Auto-update doesn't try that version again until the host restarts.
+- **Auto-update settings** chooses which plugins update by themselves. You get a message for each one
+  that did, or that failed to.
+- A linked folder doesn't update. When one of your sources has a newer version of it, **Use published**
+  installs that version in the folder's place. The plugin's settings and data stay, and so does the
+  folder. If the published version doesn't start, the link is back.
+
+An update restarts the plugin, which ends what it is doing at that moment.
 
 ## Browse and install
 

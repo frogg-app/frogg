@@ -8,7 +8,7 @@ use crate::{
     say,
 };
 use compute_worker::{
-    frame::{Frame, Kind, BUILDS, CI, SANDBOX, UPDATE, USAGE},
+    frame::{Frame, Kind, BUILDS, CI, SANDBOX, SETTINGS, UPDATE, USAGE},
     keys,
     link::{Link, Writer},
     outbox::Outbox,
@@ -78,6 +78,7 @@ pub struct App {
     hub_ci: AtomicBool,
     hub_usage: AtomicBool,
     hub_sandbox: AtomicBool,
+    hub_settings: AtomicBool,
     /// The running CI job's label. Outside `job`, which is locked while a sandbox starts.
     pub ci: Mutex<Option<String>>,
     /// The sandbox runs a CI job now, so its connections may pass.
@@ -127,7 +128,7 @@ const CAN_GO_BARE: bool = cfg!(any(windows, target_os = "linux"));
 
 /// What this PC says about itself.
 fn about(no_sandbox: bool) -> serde_json::Value {
-    let mut features = vec![CI, USAGE, UPDATE];
+    let mut features = vec![CI, USAGE, UPDATE, SETTINGS];
     if CAN_GO_BARE {
         features.push(SANDBOX);
     }
@@ -195,6 +196,7 @@ impl App {
             hub_ci: AtomicBool::new(false),
             hub_usage: AtomicBool::new(false),
             hub_sandbox: AtomicBool::new(false),
+            hub_settings: AtomicBool::new(false),
             ci: Mutex::new(None),
             connects: AtomicBool::new(false),
             owner_paused: AtomicBool::new(false),
@@ -443,6 +445,24 @@ impl App {
         }
     }
 
+    /// A person in Frogg changed settings. They count as if the owner had changed them here.
+    fn ask_settings(&self, asked: &[u8]) {
+        let mut config = self.config.lock().unwrap();
+        let mut new = config.clone();
+        let done = new.ask_settings(asked).map_err(String::from);
+        match done.and_then(|c| config::save(&new).map(|()| c).map_err(|e| e.to_string())) {
+            Ok(changed) => {
+                *config = new;
+                for c in changed {
+                    say!("Frogg changed a setting: {c}");
+                }
+            }
+            Err(e) => say!("the settings stay as they are: {e}"),
+        }
+        drop(config);
+        self.tell_state();
+    }
+
     /// Uses a pairing link from now on. False when it isn't one.
     pub fn pair(&self, link: &str) -> io::Result<bool> {
         let Some(hub) = keys::parse_link(link) else {
@@ -577,6 +597,8 @@ impl App {
                         .store(knows(USAGE.as_bytes()), Ordering::Relaxed);
                     let sandbox = CAN_GO_BARE && knows(SANDBOX.as_bytes());
                     self.hub_sandbox.store(sandbox, Ordering::Relaxed);
+                    self.hub_settings
+                        .store(knows(SETTINGS.as_bytes()), Ordering::Relaxed);
                     self.stage(Stage::Approved);
                     say!("approved, ready for work");
                     self.tell_state();
@@ -587,6 +609,7 @@ impl App {
                 }
                 Kind::Update if approved => crate::update::look_now(),
                 Kind::Sandbox if approved && CAN_GO_BARE => self.ask_sandbox(f.data == [1]),
+                Kind::Settings if approved => self.ask_settings(&f.data),
                 Kind::Open if approved => {
                     if let Err(e) = self.open(f.stream) {
                         say!("refused a browser job: {e}");
@@ -647,6 +670,12 @@ impl App {
         if self.hub_sandbox.load(Ordering::Relaxed) {
             let may = self.config.lock().unwrap().remote_sandbox;
             self.reply(&Frame::new(Kind::Sandbox, 0, [may.into()]));
+        }
+        if self.hub_settings.load(Ordering::Relaxed) {
+            let config = self.config.lock().unwrap();
+            let now = serde_json::to_vec(&config.remote()).unwrap_or_default();
+            drop(config);
+            self.reply(&Frame::new(Kind::Settings, 0, now));
         }
     }
 
@@ -839,7 +868,7 @@ impl App {
 
     pub fn watch_pc(&self) {
         let (mut monitor, mut policy) = (pc::Monitor::default(), Policy::default());
-        let (mut told_cpu, mut told) = (0, (false, false, false));
+        let (mut told_cpu, mut told) = (0, None);
         let mut bare = self.config.lock().unwrap().no_sandbox;
         monitor.read(bare);
         for tick in 0u64.. {
@@ -874,12 +903,13 @@ impl App {
                 config.accept_builds,
                 config.accept_ci,
                 config.remote_sandbox,
+                config.remote(),
             );
-            if changed || accepts != told || tick % 10 == 0 {
+            if changed || told.as_ref() != Some(&accepts) || tick % 10 == 0 {
                 self.tell_state();
             }
             self.stop_unwanted(accepts.0, accepts.1);
-            told = accepts;
+            told = Some(accepts);
             match verdict {
                 Verdict::Pause(why) => {
                     if changed {

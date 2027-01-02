@@ -10,6 +10,7 @@ use serde_json::Value;
 use super::plugins::{consent_perms, incompatible, is_remote_control, s, strings, val, Lists};
 use super::plugins_client::{client_updates, status_pill, update_client, ClientBrowse, ClientCat};
 use super::plugins_detail::Detail;
+use super::plugins_updates::{due, failure, updated_toast, use_published, UpdateBar};
 use super::util::{Ask, Confirm};
 use crate::components::{Button, ButtonKind, Ico, Icon, Seg, Switch, TextInput};
 use crate::i18n::{t, t_with};
@@ -210,9 +211,6 @@ fn host_chips(p: &Value, panels: usize, rc_allowed: bool) -> Chips {
     if p["scope"] == "hybrid" {
         out.push((t("plg.chip.hybrid").into(), ""));
     }
-    if let Some(u) = p["updateAvailable"].as_str() {
-        out.push((t_with("plg.chip.update", &[("version", u)]), "ok"));
-    }
     if is_dev(p) {
         out.push((t("plg.chip.dev").into(), ""));
     }
@@ -408,12 +406,12 @@ fn Hub(
     cat: ClientCat,
     query: RwSignal<String>,
 ) -> impl IntoView {
-    let refresh = move |_| {
+    let refresh = Callback::new(move |_: ()| {
         l.error.set(None);
         contrib.load();
         l.load_catalog(true);
         cat.load();
-    };
+    });
     let checking = move || l.checking.get() || cat.loading.get();
     let tabs = move || {
         let host = l.installed.with(|i| i.as_ref().map(Vec::len).unwrap_or(0));
@@ -421,11 +419,7 @@ fn Hub(
             + runtime::store().with(|s| s.records.iter().filter(|r| r.scope() == "client").count());
         let up = l.installed.with(|i| {
             i.as_ref()
-                .map(|i| {
-                    i.iter()
-                        .filter(|p| p["updateAvailable"].is_string())
-                        .count()
-                })
+                .map(|i| i.iter().filter(|p| due(p).is_some()).count())
                 .unwrap_or(0)
         }) + client_updates(cat).len();
         vec![
@@ -469,7 +463,7 @@ fn Hub(
                 aria-label=move || t("plg.refresh")
                 title=move || t("plg.refresh")
                 disabled=checking
-                on:click=refresh
+                on:click=move |_| refresh.run(())
             >
                 <Icon ico=Ico::RefreshCw size=14.0 class="faint" />
             </button>
@@ -487,8 +481,14 @@ fn Hub(
             {move || off().then(|| view! { <span class="faint">{t("plg.off_build")}</span> })}
             {move || match tab.get().as_str() {
                 "browse" => view! { <Browse l=l ask=ask cat=cat query=query target=target tab=tab /> }.into_any(),
-                "updates" => view! { <Updates l=l contrib=contrib ask=ask cat=cat query=query filter=filter /> }.into_any(),
-                _ => view! { <Installed l=l contrib=contrib ask=ask cat=cat query=query filter=filter /> }.into_any(),
+                "updates" => view! {
+                    <UpdateBar l=l cat=cat checking=Signal::derive(checking) refresh=refresh />
+                    <Updates l=l contrib=contrib ask=ask cat=cat query=query filter=filter />
+                }.into_any(),
+                _ => view! {
+                    <UpdateBar l=l cat=cat checking=Signal::derive(|| false) refresh=refresh review=Callback::new(move |_| tab.set("updates".into())) />
+                    <Installed l=l contrib=contrib ask=ask cat=cat query=query filter=filter />
+                }.into_any(),
             }}
         </div>
     }
@@ -508,6 +508,9 @@ fn Card(
     #[prop(into)] enabled: Signal<bool>,
     #[prop(into)] busy: Signal<bool>,
     chips: Chips,
+    /// What went wrong with its last update.
+    #[prop(default = None)]
+    problem: Option<String>,
     /// Buttons under the chips.
     actions: AnyView,
     /// Whether the switch works: dev links have none, they run until unlinked.
@@ -564,6 +567,7 @@ fn Card(
                 {can_toggle.then(|| view! { <PlToggle on=enabled disabled=busy label=label on_toggle=on_toggle /> })}
             </div>
             {(!desc.is_empty()).then(|| view! { <span class="pl-desc">{desc}</span> })}
+            {problem.map(|e| view! { <span class="pn-error-inline pn-small">{e}</span> })}
             <div class="pl-chips">
                 // What needs the owner comes first, ahead of what the plugin is.
                 {move || {
@@ -617,12 +621,15 @@ fn host_card(l: Lists, contrib: Contrib, ask: RwSignal<Option<Ask>>, p: Value) -
     let dev = is_dev(&p);
     let p2 = p.clone();
     let actions = view! {
-        {(p["updateAvailable"].is_string() && !dev).then(|| view! {
+        {due(&p).map(|v| view! {
             <Button
-                kind=ButtonKind::Primary
-                label=Signal::derive(move || t(if busy.get() { "plg.updating" } else { "plg.update" }).to_owned())
+                kind=if dev { ButtonKind::default() } else { ButtonKind::Primary }
+                label=Signal::derive(move || {
+                    let key = if dev { "plg.published.use" } else { "plg.chip.update" };
+                    if busy.get() { t("plg.updating").to_owned() } else { t_with(key, &[("version", &v)]) }
+                })
                 disabled=busy
-                on_press=Callback::new(move |_| update_plugin(l, ask, &p2))
+                on_press=Callback::new(move |_| if dev { use_published(l, ask, &p2) } else { update_plugin(l, ask, &p2) })
             />
         })}
         {(enabled && panels > 0).then(|| open_button("plg.open_panels", "host", id.clone(), "panels"))}
@@ -639,6 +646,7 @@ fn host_card(l: Lists, contrib: Contrib, ask: RwSignal<Option<Ask>>, p: Value) -
             enabled=enabled
             busy=busy
             chips=host_chips(&p, panels, rc)
+            problem=failure(&p)
             actions=actions
             can_toggle=!dev
             on_toggle=Callback::new(move |_| {
@@ -664,12 +672,6 @@ fn client_card(cat: ClientCat, ask: RwSignal<Option<Ask>>, r: runtime::Record) -
         chips.push((panels_label(panels), ""));
     }
     let update = client_updates(cat).into_iter().find(|e| e.id == id);
-    if let Some(u) = &update {
-        chips.push((
-            t_with("plg.chip.update", &[("version", &u.latest.version)]),
-            "ok",
-        ));
-    }
     let busy = {
         let id = id.clone();
         Signal::derive(move || cat.busy.get().as_deref() == Some(id.as_str()))
@@ -678,7 +680,10 @@ fn client_card(cat: ClientCat, ask: RwSignal<Option<Ask>>, r: runtime::Record) -
         {update.map(|u| view! {
             <Button
                 kind=ButtonKind::Primary
-                label=Signal::derive(move || t(if busy.get() { "plg.updating" } else { "plg.update" }).to_owned())
+                label=Signal::derive({
+                    let v = u.latest.version.clone();
+                    move || if busy.get() { t("plg.updating").to_owned() } else { t_with("plg.chip.update", &[("version", &v)]) }
+                })
                 disabled=busy
                 on_press=Callback::new(move |_| update_client(cat, ask, &u))
             />
@@ -788,6 +793,7 @@ pub(super) fn change_version(
     let version = to
         .clone()
         .or_else(|| p["updateAvailable"].as_str().map(str::to_owned));
+    let was = s(p, "version");
     let forbidden = !l.policy.with_untracked(rc_allowed);
     let Some(c) = state::get().conn.client() else {
         return;
@@ -801,8 +807,12 @@ pub(super) fn change_version(
             return; // the panel closed meanwhile
         }
         if !consent {
-            if let Err(e) = val(r) {
-                l.error.set(Some(e));
+            match val(r) {
+                Ok(v) if v["plugin"]["version"] != was.as_str() => {
+                    updated_toast(&name, &s(&v["plugin"], "version"))
+                }
+                Ok(_) => {}
+                Err(e) => l.error.set(Some(format!("{name}: {e}"))),
             }
             l.load_installed();
             return;
@@ -884,7 +894,7 @@ fn Updates(
             .get()
             .unwrap_or_default()
             .into_iter()
-            .filter(|p| f != "client" && p["updateAvailable"].is_string())
+            .filter(|p| f != "client" && due(p).is_some())
             .filter(|p| matches(&q, &[&s(p, "name"), &s(p, "description")]))
             .collect();
         let due = client_updates(cat);
@@ -894,14 +904,10 @@ fn Updates(
             .filter(|r| matches(&q, &[&r.name()]))
             .collect();
         if host.is_empty() && client.is_empty() {
-            let key = if l.checking.get() || cat.loading.get() {
-                "plg.checking"
-            } else if q.is_empty() {
-                "plg.no_updates"
-            } else {
-                "plg.no_match"
-            };
-            return view! { <span class="faint">{t(key)}</span> }.into_any();
+            // With nothing due, the bar above says so.
+            return (!q.is_empty())
+                .then(|| view! { <span class="faint">{t("plg.no_match")}</span> })
+                .into_any();
         }
         view! {
             <div class="pl-grid">

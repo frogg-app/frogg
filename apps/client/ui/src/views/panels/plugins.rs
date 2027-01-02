@@ -1171,6 +1171,7 @@ fn PluginForm(
     let edits = initial.as_object().is_some_and(|o| !o.is_empty());
     let baseline = RwSignal::new(values.get_untracked());
     let clean = Memo::new(move |_| edits && baseline.with(|b| values.with(|v| v == b)));
+    let mut group = String::new();
     let save = move |_| {
         if busy.get_untracked() {
             return;
@@ -1221,7 +1222,7 @@ fn PluginForm(
     };
     view! {
         <div class="pn-plugin-form" class:rows=rows>
-            {fields.get_value().into_iter().map(|f| {
+            {fields.get_value().into_iter().map(move |f| {
                 let k = s(&f, "key");
                 let title = format!("{}{}", s(&f, "title"), if f["required"].as_bool().unwrap_or(false) { " *" } else { "" });
                 let ty = s(&f, "type");
@@ -1268,6 +1269,40 @@ fn PluginForm(
                         }
                         .into_any()
                     }
+                    "number" if f["min"].is_number() && f["max"].is_number() => {
+                        let (min, max) = (f["min"].as_f64().unwrap_or(0.0), f["max"].as_f64().unwrap_or(100.0));
+                        let unit = s(&f, "unit");
+                        let now = Signal::derive(move || {
+                            let v = get();
+                            v.as_f64().or_else(|| v.as_str()?.parse().ok()).unwrap_or(min)
+                        });
+                        let said = move || format!("{}{unit}", now.get());
+                        view! {
+                            <span class="pn-range">
+                                <input
+                                    type="range"
+                                    aria-label=s(&f, "title")
+                                    aria-valuetext=said.clone()
+                                    min=min
+                                    max=max
+                                    step=f["step"].as_f64().unwrap_or(1.0)
+                                    style=move || {
+                                        let part = (now.get() - min) / (max - min).max(f64::EPSILON);
+                                        format!("--v:{}%", part.clamp(0.0, 1.0) * 100.0)
+                                    }
+                                    prop:value=move || now.get().to_string()
+                                    on:input=move |e| {
+                                        if let Ok(n) = event_target_value(&e).parse::<f64>() {
+                                            // As the plugin gave it, so that going back is no change.
+                                            set(if n.fract() == 0.0 { serde_json::json!(n as i64) } else { serde_json::json!(n) });
+                                        }
+                                    }
+                                />
+                                <span class="t-mono pn-range-value">{said}</span>
+                            </span>
+                        }
+                        .into_any()
+                    }
                     _ => view! {
                         <input
                             class="input"
@@ -1285,7 +1320,10 @@ fn PluginForm(
                     }
                     .into_any(),
                 };
+                let heading = Some(s(&f, "group")).filter(|g| !g.is_empty() && *g != group);
+                group = s(&f, "group");
                 view! {
+                    {heading.map(|g| view! { <span class="t-label pn-plugin-group">{g}</span> })}
                     <label class="pn-plugin-field">
                         <span class="pn-plugin-label">
                             <span>{title}</span>

@@ -26,6 +26,7 @@ export type Command =
   | "remove"
   | "update"
   | "settings"
+  | "own-settings"
   | "sandbox-on"
   | "sandbox-off"
   | "pair-code"

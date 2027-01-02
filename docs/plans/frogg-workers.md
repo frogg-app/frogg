@@ -124,6 +124,10 @@ user returns.
   person can do it in Frogg, from the worker's dialog. The worker checks that itself. Turning the sandbox on again
   from Frogg needs no permission. It is off by default, the worker's status says "no sandbox", and Frogg shows it
   on the computer's row. See [Without the sandbox](#without-the-sandbox).
+- **Limits and job types (after 0.8.11).** People in Frogg can change a worker's limits, and whether it takes builds
+  and CI jobs, from the worker's dialog. Pairing is all it takes. The worker keeps each value within its range and logs
+  each change. The sandbox switches and updates only change on the PC, but for what **Let Frogg turn the sandbox off**
+  allows.
 - **Log:** the PC keeps a local record of every job, and the tray has **Pause** and **Disconnect**.
 - **Updates:** signed, and never pushed by the daemon: the worker gets them itself, see [Releases](#releases).
 - **CI:** no pull request jobs. One-job runner registrations. CI caches and sandboxes are separate

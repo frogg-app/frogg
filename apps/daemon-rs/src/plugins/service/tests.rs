@@ -1108,3 +1108,174 @@ async fn features_unlock_for_trusted_and_linked_plugins_only() {
     assert!(linked.is_feature_unlocked("companion").await);
     let _ = std::fs::remove_dir_all(home);
 }
+
+/// Serves one signed source with these versions; each is (version, daemon code).
+async fn source(id: &str, versions: &[(&str, &str)]) -> (String, String) {
+    use crate::plugins::signing::{generate_key_pair, sha256_hex, sign_index};
+    use crate::plugins::tar::{create_tar_gz, TarEntry};
+    let keys = generate_key_pair();
+    let file = |path: &str, data: Vec<u8>| TarEntry {
+        path: path.into(),
+        data,
+        mode: 0o644,
+    };
+    let mut routes = HashMap::new();
+    for (v, code) in versions {
+        let manifest = json!({ "id": id, "name": "Echo", "version": v, "apiVersion": 2,
+            "scope": "daemon", "capabilities": ["rpc"], "entry": { "daemon": "daemon.js" } });
+        let tgz = create_tar_gz(&[
+            file(MANIFEST_FILENAME, manifest.to_string().into_bytes()),
+            file("daemon.js", code.as_bytes().to_vec()),
+        ])
+        .unwrap();
+        routes.insert(format!("/{v}.tgz"), tgz);
+    }
+    let base = serve_bytes(routes.clone()).await;
+    let list: Vec<Value> = versions
+        .iter()
+        .map(|(v, _)| {
+            json!({ "version": v, "apiVersion": 2, "scope": "daemon", "capabilities": ["rpc"],
+                "tarball": format!("{base}/{v}.tgz"),
+                "sha256": sha256_hex(&routes[&format!("/{v}.tgz")]), "name": "Echo" })
+        })
+        .collect();
+    let body = json!({ "schemaVersion": 1, "name": "Acme", "generatedAt": "t",
+        "plugins": [ { "id": id, "versions": list } ] })
+    .to_string();
+    let sig = sign_index(body.as_bytes(), &keys.private_key).unwrap();
+    routes.insert("/index.json".into(), body.into_bytes());
+    routes.insert("/index.json.sig".into(), sig.into_bytes());
+    let base = serve_bytes(routes).await;
+    (format!("{base}/index.json"), keys.public_key)
+}
+
+const GOOD: &str = "export function activate() {}";
+const BAD: &str = "export function activate() { throw new Error('no start'); }";
+
+#[tokio::test]
+async fn an_update_that_does_not_start_goes_back_and_is_not_retried() {
+    let id = "acme.echo";
+    let (url, key) = source(id, &[("1.0.0", GOOD), ("1.1.0", GOOD), ("2.0.0", BAD)]).await;
+    let home = temp();
+    let policy = Policy::from_value(&json!({ "officialRepo": false, "autoUpdate": "all",
+        "repos": [ { "url": url, "publicKey": key, "name": "Brand" } ] }));
+    let svc = PluginService::with(&home, None, policy, "1.0.0");
+    svc.boot().await;
+    let got = one(
+        &svc,
+        "plugins.install.request",
+        json!({ "id": id, "repoUrl": url, "version": "1.0.0", "grantedCapabilities": ["rpc"] }),
+    )
+    .await;
+    assert_eq!(got["plugin"]["status"], "active", "{got}");
+
+    let mut events = svc.events.subscribe();
+    assert!(svc.run_auto_update().await.is_empty());
+    let list = one(&svc, "plugins.list.request", json!({})).await;
+    let p = &list["plugins"][0];
+    assert_eq!(p["version"], "1.0.0", "{p}");
+    assert_eq!(p["status"], "active");
+    assert_eq!(p["updateAvailable"], "2.0.0");
+    assert_eq!(p["updateError"]["version"], "2.0.0");
+    assert!(s(&p["updateError"], "message").contains("no start"), "{p}");
+    let dir = home.join("plugins").join(id);
+    assert!(dir.join("1.0.0").exists() && !dir.join("2.0.0").exists());
+    let mut told = false;
+    while let Ok(e) = events.try_recv() {
+        told |= e["type"] == "plugins.notify" && e["payload"]["level"] == "error";
+    }
+    assert!(told);
+
+    // Not by itself again, but when asked.
+    assert!(svc.run_auto_update().await.is_empty());
+    while let Ok(e) = events.try_recv() {
+        assert_ne!(e["type"], "plugins.notify");
+    }
+    let asked = one(&svc, "plugins.update.request", json!({ "id": id })).await;
+    assert_eq!(asked["error"]["code"], "update_failed", "{asked}");
+    let ok = one(
+        &svc,
+        "plugins.update.request",
+        json!({ "id": id, "version": "1.1.0" }),
+    )
+    .await;
+    assert_eq!(ok["plugin"]["version"], "1.1.0", "{ok}");
+    assert_eq!(ok["plugin"]["updateError"], Value::Null);
+    svc.stop().await;
+}
+
+#[tokio::test]
+async fn a_dev_link_is_offered_the_published_version_and_moves_to_it() {
+    for (code, works) in [(GOOD, true), (BAD, false)] {
+        let id = "acme.echo";
+        let (url, key) = source(id, &[("1.1.0", code)]).await;
+        let home = temp();
+        let link = temp().join("echo");
+        write(
+            &link.join(MANIFEST_FILENAME),
+            &json!({ "id": id, "name": "Echo", "version": "1.0.0", "apiVersion": 2,
+                "scope": "daemon", "capabilities": ["rpc"], "entry": { "daemon": "daemon.js" } })
+            .to_string(),
+        );
+        write(&link.join("daemon.js"), GOOD);
+        let policy =
+            Policy::from_value(&json!({ "officialRepo": false, "developerMode": "allowed",
+            "repos": [ { "url": url, "publicKey": key, "name": "Brand" } ] }));
+        let svc = PluginService::with(&home, None, policy, "1.0.0-next.1");
+        svc.boot().await;
+        let linked = one(
+            &svc,
+            "plugins.dev.link.request",
+            json!({ "path": link.to_string_lossy() }),
+        )
+        .await;
+        assert_eq!(linked["plugin"]["status"], "active", "{linked}");
+        assert_eq!(linked["plugin"]["published"], Value::Null);
+        let kept = home.join("plugins/data").join(id).join("kept");
+        write(&kept, "x");
+
+        let ids = svc.update_records().await;
+        svc.read_sources(ids).await;
+        let list = one(&svc, "plugins.list.request", json!({})).await;
+        let p = &list["plugins"][0];
+        assert_eq!(p["published"]["version"], "1.1.0", "{p}");
+        assert_eq!(p["published"]["repoUrl"], url);
+
+        let ask = json!({ "id": id, "repoUrl": url, "grantedCapabilities": ["rpc"] });
+        let refused = one(&svc, "plugins.install.request", ask.clone()).await;
+        assert_eq!(refused["error"]["code"], "already_installed");
+        let mut replace = ask;
+        replace["replaceDevLink"] = json!(true);
+        let moved = one(&svc, "plugins.install.request", replace).await;
+        let list = one(&svc, "plugins.list.request", json!({})).await;
+        let p = &list["plugins"][0];
+        assert_eq!(p["status"], "active", "{p}");
+        if works {
+            assert_eq!(moved["error"], Value::Null, "{moved}");
+            assert_eq!(p["version"], "1.1.0");
+            assert_eq!(p["source"], "brand");
+            assert!(svc.state.get().dev_links.is_empty());
+        } else {
+            assert_eq!(moved["error"]["code"], "update_failed", "{moved}");
+            assert_eq!(p["source"], "dev");
+            assert_eq!(svc.state.get().dev_links.len(), 1);
+            assert!(svc.state.get().installed.is_empty());
+        }
+        assert!(kept.exists() && link.join("daemon.js").exists());
+        svc.stop().await;
+    }
+}
+
+#[test]
+fn a_source_that_cannot_be_reached_keeps_its_last_index() {
+    let cache = crate::plugins::updates::IndexCache::default();
+    cache.put_result("u", Ok(Default::default()));
+    let at = cache.get("u").unwrap().fetched_at;
+    cache.put_result("u", Err("offline".into()));
+    let c = cache.get("u").unwrap();
+    assert!(c.index.is_some());
+    assert_eq!(c.fetched_at, at);
+    assert_eq!(c.error.as_deref(), Some("offline"));
+    cache.put_result("u", Ok(Default::default()));
+    assert!(cache.get("u").unwrap().error.is_none());
+}

@@ -50,6 +50,9 @@ pub enum Kind {
     /// Hub asks the worker to turn its sandbox on (1) or off (0). The worker tells the hub in the same
     /// way whether its owner lets Frogg turn it off. Only between those that both know `SANDBOX`.
     Sandbox = 20,
+    /// Worker says what its `REMOTE_SETTINGS` are: `{ name: number }`. Hub asks for changes in the same
+    /// way; the worker keeps them within its limits. Only between those that both know `SETTINGS`.
+    Settings = 21,
 }
 
 pub const BUILDS: &[u8] = b"builds";
@@ -61,6 +64,25 @@ pub const USAGE: &str = "usage";
 pub const UPDATE: &str = "update";
 /// Of a worker that can run without a sandbox, and of a hub that knows it.
 pub const SANDBOX: &str = "sandbox";
+/// Of a worker whose settings Frogg can change, and of a hub that knows it.
+pub const SETTINGS: &str = "settings";
+/// The settings that means. Not the sandbox, which has a permission of its own, nor updates.
+/// Switches are 0 or 1.
+pub const REMOTE_SETTINGS: [&str; 13] = [
+    "inUseCpuPercent",
+    "idleCpuPercent",
+    "idleMinutes",
+    "acceptBuilds",
+    "acceptCi",
+    "inUseBrowsers",
+    "idleBrowsers",
+    "sandboxMemoryMb",
+    "packCacheMb",
+    "busyCpuPercent",
+    "busyMemoryPercent",
+    "busyGpuPercent",
+    "runOnBattery",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Frame {
@@ -112,6 +134,7 @@ impl Frame {
             18 => Kind::Usage,
             19 => Kind::Update,
             20 => Kind::Sandbox,
+            21 => Kind::Settings,
             _ => return Err(bad("unknown frame kind")),
         };
         let stream = u32::from_le_bytes(bytes[1..5].try_into().unwrap());

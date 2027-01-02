@@ -750,6 +750,8 @@ pub struct PluginsInstallRequest {
     pub repo_url: String,
     #[serde(rename = "grantedCapabilities")]
     pub granted_capabilities: Vec<String>,
+    #[serde(rename = "replaceDevLink", skip_serializing_if = "Option::is_none")]
+    pub replace_dev_link: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

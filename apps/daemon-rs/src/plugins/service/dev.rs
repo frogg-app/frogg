@@ -293,6 +293,19 @@ impl PluginService {
     /// `devUnlink`.
     pub(super) async fn dev_unlink(self: &Arc<Self>, id: &str) -> Result<Value, Fail> {
         let _guard = self.manage.lock().await;
+        self.unlink(id, false).await?;
+        self.failed_updates.lock().unwrap().remove(id);
+        self.changed(Some(id), "uninstalled");
+        self.report_features().await;
+        Ok(json!({ "success": true }))
+    }
+
+    /// Stops a dev link and forgets it; the caller holds `manage`. Returns its folder.
+    pub(super) async fn unlink(
+        self: &Arc<Self>,
+        id: &str,
+        keep_remote_control: bool,
+    ) -> Result<String, Fail> {
         let path = self
             .plugins
             .lock()
@@ -305,13 +318,13 @@ impl PluginService {
         self.state
             .update(|st| {
                 st.dev_links.retain(|l| l.path != path);
-                st.remote_control.retain(|x| x != id);
+                if !keep_remote_control {
+                    st.remote_control.retain(|x| x != id);
+                }
             })
             .map_err(|e| err("internal", e.to_string()))?;
         self.sync_node(id, false).await;
-        self.changed(Some(id), "uninstalled");
-        self.report_features().await;
-        Ok(json!({ "success": true }))
+        Ok(path)
     }
 
     /// `plugins.dev.get_client`: the manifest and client entry of a dev-linked hybrid plugin, for

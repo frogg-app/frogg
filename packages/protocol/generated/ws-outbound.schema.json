@@ -149,6 +149,67 @@
                               "null"
                             ]
                           },
+                          "published": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "version": {
+                                    "type": "string"
+                                  },
+                                  "apiVersion": {
+                                    "type": "number"
+                                  },
+                                  "capabilities": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "repoUrl": {
+                                    "type": "string"
+                                  },
+                                  "repoName": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "version",
+                                  "apiVersion",
+                                  "capabilities",
+                                  "repoUrl",
+                                  "repoName"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "updateError": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "version": {
+                                    "type": "string"
+                                  },
+                                  "message": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "version",
+                                  "message"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "pinned": {
                             "type": "boolean"
                           },
@@ -224,6 +285,9 @@
                         },
                         "autoUpdate": {
                           "type": "string"
+                        },
+                        "updateCheckMinutes": {
+                          "type": "number"
                         }
                       },
                       "required": [
@@ -934,6 +998,67 @@
                                 "null"
                               ]
                             },
+                            "published": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "version": {
+                                      "type": "string"
+                                    },
+                                    "apiVersion": {
+                                      "type": "number"
+                                    },
+                                    "capabilities": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "repoUrl": {
+                                      "type": "string"
+                                    },
+                                    "repoName": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "version",
+                                    "apiVersion",
+                                    "capabilities",
+                                    "repoUrl",
+                                    "repoName"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "updateError": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "version": {
+                                      "type": "string"
+                                    },
+                                    "message": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "version",
+                                    "message"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
                             "pinned": {
                               "type": "boolean"
                             },
@@ -1184,6 +1309,67 @@
                                 "null"
                               ]
                             },
+                            "published": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "version": {
+                                      "type": "string"
+                                    },
+                                    "apiVersion": {
+                                      "type": "number"
+                                    },
+                                    "capabilities": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "repoUrl": {
+                                      "type": "string"
+                                    },
+                                    "repoName": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "version",
+                                    "apiVersion",
+                                    "capabilities",
+                                    "repoUrl",
+                                    "repoName"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "updateError": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "version": {
+                                      "type": "string"
+                                    },
+                                    "message": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "version",
+                                    "message"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
                             "pinned": {
                               "type": "boolean"
                             },
@@ -1374,6 +1560,67 @@
                                 "null"
                               ]
                             },
+                            "published": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "version": {
+                                      "type": "string"
+                                    },
+                                    "apiVersion": {
+                                      "type": "number"
+                                    },
+                                    "capabilities": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "repoUrl": {
+                                      "type": "string"
+                                    },
+                                    "repoName": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "version",
+                                    "apiVersion",
+                                    "capabilities",
+                                    "repoUrl",
+                                    "repoName"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "updateError": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "version": {
+                                      "type": "string"
+                                    },
+                                    "message": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "version",
+                                    "message"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
                             "pinned": {
                               "type": "boolean"
                             },
@@ -1510,6 +1757,9 @@
                         },
                         "autoUpdate": {
                           "type": "string"
+                        },
+                        "updateCheckMinutes": {
+                          "type": "number"
                         }
                       },
                       "required": [
@@ -1659,6 +1909,67 @@
                               "type": [
                                 "string",
                                 "null"
+                              ]
+                            },
+                            "published": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "version": {
+                                      "type": "string"
+                                    },
+                                    "apiVersion": {
+                                      "type": "number"
+                                    },
+                                    "capabilities": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "repoUrl": {
+                                      "type": "string"
+                                    },
+                                    "repoName": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "version",
+                                    "apiVersion",
+                                    "capabilities",
+                                    "repoUrl",
+                                    "repoName"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "updateError": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "version": {
+                                      "type": "string"
+                                    },
+                                    "message": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "version",
+                                    "message"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
                               ]
                             },
                             "pinned": {
@@ -1849,6 +2160,67 @@
                               "type": [
                                 "string",
                                 "null"
+                              ]
+                            },
+                            "published": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "version": {
+                                      "type": "string"
+                                    },
+                                    "apiVersion": {
+                                      "type": "number"
+                                    },
+                                    "capabilities": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "repoUrl": {
+                                      "type": "string"
+                                    },
+                                    "repoName": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "version",
+                                    "apiVersion",
+                                    "capabilities",
+                                    "repoUrl",
+                                    "repoName"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "updateError": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "version": {
+                                      "type": "string"
+                                    },
+                                    "message": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "version",
+                                    "message"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
                               ]
                             },
                             "pinned": {
@@ -2047,6 +2419,9 @@
                         },
                         "autoUpdate": {
                           "type": "string"
+                        },
+                        "updateCheckMinutes": {
+                          "type": "number"
                         }
                       },
                       "required": [
@@ -2436,6 +2811,24 @@
                                     ],
                                     "additionalProperties": false
                                   }
+                                },
+                                "min": {
+                                  "type": "number"
+                                },
+                                "max": {
+                                  "type": "number"
+                                },
+                                "step": {
+                                  "type": "number",
+                                  "exclusiveMinimum": 0
+                                },
+                                "unit": {
+                                  "type": "string",
+                                  "maxLength": 20
+                                },
+                                "group": {
+                                  "type": "string",
+                                  "maxLength": 80
                                 }
                               },
                               "required": [
@@ -2960,6 +3353,24 @@
                               ],
                               "additionalProperties": false
                             }
+                          },
+                          "min": {
+                            "type": "number"
+                          },
+                          "max": {
+                            "type": "number"
+                          },
+                          "step": {
+                            "type": "number",
+                            "exclusiveMinimum": 0
+                          },
+                          "unit": {
+                            "type": "string",
+                            "maxLength": 20
+                          },
+                          "group": {
+                            "type": "string",
+                            "maxLength": 80
                           }
                         },
                         "required": [

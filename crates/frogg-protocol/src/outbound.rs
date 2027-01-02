@@ -725,6 +725,10 @@ pub struct PluginsListResponsePayloadPluginsItem {
     #[serde(rename = "updateAvailable")]
     pub update_available: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub published: Option<serde_json::Value>,
+    #[serde(rename = "updateError", skip_serializing_if = "Option::is_none")]
+    pub update_error: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pinned: Option<bool>,
     pub preinstalled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -752,6 +756,8 @@ pub struct PluginsListResponsePayloadPolicy {
     pub allow_remote_control: Option<bool>,
     #[serde(rename = "autoUpdate", skip_serializing_if = "Option::is_none")]
     pub auto_update: Option<String>,
+    #[serde(rename = "updateCheckMinutes", skip_serializing_if = "Option::is_none")]
+    pub update_check_minutes: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -954,6 +960,8 @@ pub struct PluginsPolicySetResponsePayloadPolicy {
     pub allow_remote_control: Option<bool>,
     #[serde(rename = "autoUpdate", skip_serializing_if = "Option::is_none")]
     pub auto_update: Option<String>,
+    #[serde(rename = "updateCheckMinutes", skip_serializing_if = "Option::is_none")]
+    pub update_check_minutes: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1025,6 +1033,8 @@ pub struct PluginsDevSetEnabledResponsePayloadPolicy {
     pub allow_remote_control: Option<bool>,
     #[serde(rename = "autoUpdate", skip_serializing_if = "Option::is_none")]
     pub auto_update: Option<String>,
+    #[serde(rename = "updateCheckMinutes", skip_serializing_if = "Option::is_none")]
+    pub update_check_minutes: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1150,6 +1160,16 @@ pub struct PluginsGetContributionsResponsePayloadContributionsItemSettingsItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub options:
         Option<Vec<PluginsGetContributionsResponsePayloadContributionsItemSettingsItemOptionsItem>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1332,6 +1352,16 @@ pub struct PluginsSettingsGetResponsePayloadFieldsItem {
     pub required: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub options: Option<Vec<PluginsSettingsGetResponsePayloadFieldsItemOptionsItem>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

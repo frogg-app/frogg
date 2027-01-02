@@ -250,6 +250,14 @@ export const PluginSettingFieldSchema = z.object({
     .array(z.object({ value: z.string(), label: z.string() }))
     .max(100)
     .optional(),
+  /** Of a number: with both `min` and `max` it is a slider. Older apps show a text field. */
+  min: z.number().optional(),
+  max: z.number().optional(),
+  step: z.number().positive().optional(),
+  /** Said after the number, such as "%" or " min". */
+  unit: z.string().max(20).optional(),
+  /** A heading, shown above the first of the fields in a row that have the same one. */
+  group: z.string().max(80).optional(),
 });
 
 /**

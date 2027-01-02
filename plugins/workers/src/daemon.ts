@@ -34,6 +34,7 @@ import {
 } from "./view.ts";
 import { History } from "./history.ts";
 import { JobLog } from "./jobs.ts";
+import { splitValues } from "./own-settings.ts";
 import { Offer } from "./worker-app.ts";
 
 /** Those in the worker's runtime folder; see .github/actions/package-worker/package.sh. */
@@ -379,7 +380,12 @@ export default async function activate(ctx: PluginContext): Promise<void> {
     person(context);
     const { code, values } = (params as { code?: unknown; values?: unknown } | null) ?? {};
     if (!hub) throw new Error("Frogg Workers isn't running on this host.");
-    await hub.send("settings", String(code ?? ""), values ?? {});
+    const worker = String(code ?? "");
+    const of = computers.find((c) => c.code === worker);
+    const { host, pc } = splitValues(of, (values ?? {}) as Record<string, unknown>);
+    // The PC first: it can say no, and then nothing was saved.
+    if (Object.keys(pc).length > 0) await hub.send("own-settings", worker, pc);
+    await hub.send("settings", worker, host);
     return { ok: true };
   });
   const offered = (params: unknown): string => {

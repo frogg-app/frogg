@@ -66,20 +66,24 @@ impl ClientCat {
 
     /// `done` runs once it is installed. The view that asked may be gone by then.
     fn install(self, e: CatalogEntry, done: impl FnOnce() + 'static) {
-        self.busy.set(Some(e.id.clone()));
         self.error.set(None);
         spawn_local(async move {
-            let v = &e.latest;
-            match runtime::install(&e.repo, &e.id, Some(&v.version), &v.capabilities).await {
-                Ok(_) => done(),
-                Err(err) => {
-                    let _ = self
-                        .error
-                        .try_set(Some(format!("{}: {}", e.name, err.message)));
+            match self.install_now(&e).await {
+                Ok(()) => done(),
+                Err(e) => {
+                    let _ = self.error.try_set(Some(e));
                 }
             }
-            let _ = self.busy.try_set(None);
         });
+    }
+
+    pub(super) async fn install_now(self, e: &CatalogEntry) -> Result<(), String> {
+        let _ = self.busy.try_set(Some(e.id.clone()));
+        let v = &e.latest;
+        let r = runtime::install(&e.repo, &e.id, Some(&v.version), &v.capabilities).await;
+        let _ = self.busy.try_set(None);
+        r.map(|_| ())
+            .map_err(|err| format!("{}: {}", e.name, err.message))
     }
 }
 
@@ -102,22 +106,35 @@ pub(crate) fn client_updates(cat: ClientCat) -> Vec<CatalogEntry> {
     })
 }
 
-/// Updates a client plugin, asking first when the new version wants more than was granted.
-pub(crate) fn update_client(cat: ClientCat, ask: RwSignal<Option<Ask>>, e: &CatalogEntry) {
+/// What the newest version wants and was not granted yet.
+fn added_capabilities(e: &CatalogEntry) -> Vec<String> {
     let granted = runtime::store().with_untracked(|s| {
         s.record(&e.id)
             .map(|r| r.granted_capabilities.clone())
             .unwrap_or_default()
     });
-    let added: Vec<String> = e
-        .latest
+    e.latest
         .capabilities
         .iter()
         .filter(|c| !granted.contains(c))
         .cloned()
-        .collect();
+        .collect()
+}
+
+pub(super) fn needs_consent(e: &CatalogEntry) -> bool {
+    !added_capabilities(e).is_empty()
+}
+
+/// Updates a client plugin, asking first when the new version wants more than was granted.
+pub(crate) fn update_client(cat: ClientCat, ask: RwSignal<Option<Ask>>, e: &CatalogEntry) {
+    let added = added_capabilities(e);
     let entry = e.clone();
-    let run = move || cat.install(entry.clone(), || ());
+    let run = move || {
+        let (name, version) = (entry.name.clone(), entry.latest.version.clone());
+        cat.install(entry.clone(), move || {
+            super::plugins_updates::updated_toast(&name, &version)
+        })
+    };
     if added.is_empty() {
         run();
         return;

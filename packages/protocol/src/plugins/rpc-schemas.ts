@@ -39,6 +39,7 @@ export const PLUGIN_SOURCES = ["official", "brand", "user", "dev"] as const;
 export const PluginErrorSchema = z.object({
   /** Known codes: not_found, invalid_request, forbidden, consent_required, signature_invalid,
    * hash_mismatch, manifest_mismatch, fetch_failed, incompatible, already_installed,
+   * update_failed (the new version did not start; the one before is back),
    * plugin_error, not_active, timeout, internal. */
   code: z.string(),
   message: z.string(),
@@ -68,6 +69,20 @@ export const PluginInstalledSchema = z.object({
   grantedCapabilities: z.array(z.string()),
   /** Newest compatible version in its repo, when newer than `version`. */
   updateAvailable: z.string().nullable(),
+  /** Dev links only: a newer version one of the host's repositories has. Install it with
+   * `replaceDevLink`. Absent from daemons that don't look. */
+  published: z
+    .object({
+      version: z.string(),
+      apiVersion: z.number(),
+      capabilities: z.array(z.string()),
+      repoUrl: z.string(),
+      repoName: z.string(),
+    })
+    .nullable()
+    .optional(),
+  /** The last update that failed, until one works. */
+  updateError: z.object({ version: z.string(), message: z.string() }).nullable().optional(),
   /** Kept on `version`: no update is offered or applied until it is let go. Absent from daemons
    * that can't keep one. */
   pinned: z.boolean().optional(),
@@ -99,6 +114,8 @@ export const PluginPolicySchema = z.object({
   allowRemoteControl: z.boolean().optional(),
   /** Effective auto-update mode: "off" | "brand-repos" | "all" (owner override, else brand default). */
   autoUpdate: z.string().optional(),
+  /** How often the host reads its repositories for updates. Absent when it doesn't by itself. */
+  updateCheckMinutes: z.number().optional(),
 });
 export type PluginPolicy = z.infer<typeof PluginPolicySchema>;
 
@@ -210,6 +227,8 @@ export const PluginsInstallRequestSchema = req("plugins.install.request", {
   repoUrl: z.string(),
   /** Must include every capability the version requests. */
   grantedCapabilities: z.array(z.string()),
+  /** Takes the place of a dev link of this plugin; its data and its folder stay. */
+  replaceDevLink: z.boolean().optional(),
 });
 export const PluginsUninstallRequestSchema = req("plugins.uninstall.request", { id: z.string() });
 export const PluginsSetEnabledRequestSchema = req("plugins.set_enabled.request", {

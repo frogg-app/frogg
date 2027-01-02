@@ -16,7 +16,7 @@ mod toolchain;
 mod tools;
 
 use compute_worker::{
-    frame::{Frame, Kind, BUILDS, BUILDS_AND_CI, CI, MAX_DATA, SANDBOX, UPDATE, USAGE},
+    frame::{Frame, Kind, BUILDS, BUILDS_AND_CI, CI, MAX_DATA, SANDBOX, SETTINGS, UPDATE, USAGE},
     keys,
     link::{Link, Writer},
     outbox::Drain,
@@ -81,6 +81,9 @@ struct Peer {
     /// It can run without a sandbox, and its owner lets Frogg turn it off.
     knows_sandbox: bool,
     may_go_bare: bool,
+    /// Its own settings can be seen and changed here.
+    knows_settings: bool,
+    own: BTreeMap<String, u32>,
     streams: HashMap<u32, Drain>,
     /// Playwright versions whose browsers it has, such as `1.66`.
     playwright: Vec<String>,
@@ -300,6 +303,7 @@ impl Hub {
                 Some("update") => self.update(code),
                 Some("sandbox-on") => self.ask_sandbox(code, true),
                 Some("sandbox-off") => self.ask_sandbox(code, false),
+                Some("own-settings") => self.ask_settings(code, &v["value"]),
                 Some("settings") => self.set_prefs(code, &v["value"]),
                 Some("remove") => {
                     let done = self.store.remove(code);
@@ -406,6 +410,7 @@ impl Hub {
             v["canUpdate"] = p.knows_update.into();
             v["update"] = json!(p.update);
             v["sandbox"] = json!({ "known": p.knows_sandbox, "mayTurnOff": p.may_go_bare });
+            v["own"] = json!({ "known": p.knows_settings, "values": p.own });
             all.insert(code.clone(), v);
         }
         let list = Value::from_iter(all.into_values());
@@ -465,6 +470,8 @@ impl Hub {
                 update: None,
                 knows_sandbox: store::knows(&data, SANDBOX),
                 may_go_bare: false,
+                knows_settings: store::knows(&data, SETTINGS),
+                own: BTreeMap::new(),
                 usage: None,
                 streams: HashMap::new(),
                 playwright: store::playwright(&data),
@@ -511,6 +518,7 @@ impl Hub {
                 let ci = p.is_some_and(|p| p.knows_ci);
                 let usage = p.is_some_and(|p| p.knows_usage);
                 let sandbox = p.is_some_and(|p| p.knows_sandbox);
+                let settings = p.is_some_and(|p| p.knows_settings);
                 drop(all);
                 let mut knows = if ci { BUILDS_AND_CI } else { BUILDS }.to_vec();
                 if usage {
@@ -518,6 +526,9 @@ impl Hub {
                 }
                 if sandbox {
                     knows.extend_from_slice(format!(",{SANDBOX}").as_bytes());
+                }
+                if settings {
+                    knows.extend_from_slice(format!(",{SETTINGS}").as_bytes());
                 }
                 if writer.send(&Frame::new(Kind::Approved, 0, knows)).is_err() {
                     return;
@@ -542,7 +553,12 @@ impl Hub {
             let f = link.reader.recv()?;
             let gated = matches!(
                 f.kind,
-                Kind::State | Kind::Builds | Kind::Ci | Kind::Usage | Kind::Sandbox
+                Kind::State
+                    | Kind::Builds
+                    | Kind::Ci
+                    | Kind::Usage
+                    | Kind::Sandbox
+                    | Kind::Settings
             );
             let approved = !gated || self.store.approved().contains_key(code);
             let mut all = self.peers.lock().unwrap();
@@ -606,6 +622,11 @@ impl Hub {
                 }
                 Kind::Sandbox if approved => {
                     p.may_go_bare = f.data == [1];
+                    drop(all);
+                    self.report();
+                }
+                Kind::Settings if approved => {
+                    p.own = store::own_settings(&f.data);
                     drop(all);
                     self.report();
                 }
@@ -680,6 +701,27 @@ impl Hub {
             return writer.send(&Frame::new(Kind::Sandbox, 0, [on.into()]));
         };
         Err(io::Error::other(why))
+    }
+
+    /// Has a worker change settings of its own. It keeps them within its limits, and says how they are
+    /// then.
+    fn ask_settings(&self, code: &str, value: &Value) -> io::Result<()> {
+        let asked = store::setting_changes(value)
+            .ok_or_else(|| io::Error::other("Those aren't settings of a worker."))?;
+        let approved = self.store.approved().contains_key(code);
+        let all = self.peers.lock().unwrap();
+        let p = all
+            .get(code)
+            .filter(|_| approved)
+            .ok_or_else(|| io::Error::other("That computer isn't connected."))?;
+        if !p.knows_settings {
+            return Err(io::Error::other(
+                "That worker is too old to change its settings from here.",
+            ));
+        }
+        let writer = p.writer.clone();
+        drop(all);
+        writer.send(&Frame::new(Kind::Settings, 0, serde_json::to_vec(&asked)?))
     }
 
     /// What a person set for a worker. It counts for the next job.
@@ -924,6 +966,7 @@ mod tests {
             (r#"{"features":["ci"]}"#, BUILDS_AND_CI),
             (r#"{"features":["ci","usage"]}"#, b"builds,ci,usage"),
             (r#"{"features":["ci","sandbox"]}"#, b"builds,ci,sandbox"),
+            (r#"{"features":["ci","settings"]}"#, b"builds,ci,settings"),
         ] {
             let d = tempfile::tempdir().unwrap();
             let mut link = worker(&hub(d.path(), ""), d.path(), hello);
@@ -982,6 +1025,53 @@ mod tests {
             .unwrap()
             .knows_sandbox = false;
         assert!(hub.ask_sandbox(&code, true).is_err());
+    }
+
+    #[test]
+    fn a_workers_own_settings_change_from_here() {
+        let d = tempfile::tempdir().unwrap();
+        let hub = hub(d.path(), "");
+        let mut link = worker(&hub, d.path(), r#"{"features":["settings"]}"#);
+        assert_eq!(link.reader.recv().unwrap().kind, Kind::Approved);
+        let code = hub.store.approved().into_keys().next().unwrap();
+        let ask = |v: Value| hub.ask_settings(&code, &v);
+        let says = br#"{"idleCpuPercent":80,"acceptCi":0,"odd":1}"#;
+        link.writer
+            .send(&Frame::new(Kind::Settings, 0, &says[..]))
+            .unwrap();
+        ask(json!({ "idleCpuPercent": 90, "acceptCi": 1 })).unwrap();
+        let f = loop {
+            let f = link.reader.recv().unwrap();
+            if f.kind == Kind::Settings {
+                break f;
+            }
+        };
+        let got: Value = serde_json::from_slice(&f.data).unwrap();
+        assert_eq!(got, json!({ "idleCpuPercent": 90, "acceptCi": 1 }));
+        for bad in [
+            json!({ "noSandbox": 1 }),
+            json!({ "idleMinutes": "x" }),
+            json!([]),
+        ] {
+            assert!(ask(bad).is_err());
+        }
+        let want = json!({ "known": true, "values": { "idleCpuPercent": 80, "acceptCi": 0 } });
+        let until = Instant::now() + Duration::from_secs(10);
+        while hub.printed.lock().unwrap()[0]["own"] != want {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // One that doesn't know of it is not asked.
+        let set = |on| {
+            hub.peers
+                .lock()
+                .unwrap()
+                .get_mut(&code)
+                .unwrap()
+                .knows_settings = on
+        };
+        set(false);
+        assert!(ask(json!({ "idleCpuPercent": 90 })).is_err());
     }
 
     #[test]

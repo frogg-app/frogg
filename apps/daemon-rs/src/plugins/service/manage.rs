@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use super::super::tar;
 use super::super::updates::{self, Index, IndexVersion};
-use super::{err, s, str_list, Fail, PluginService, API_VERSIONS, MANIFEST_FILENAME};
+use super::{err, s, str_list, Fail, FailedUpdate, PluginService, API_VERSIONS, MANIFEST_FILENAME};
 use crate::plugins::state::{InstalledRecord, UserRepo};
 
 /// `ResolvedRepo`.
@@ -246,8 +246,11 @@ impl PluginService {
         };
         let mut plugins = Vec::new();
         for (repo, index) in repos.iter().zip(fetched) {
-            // A failed fetch keeps nothing: Node reads `indexes.get(url).index`, null after one.
-            let Ok(index) = index else { continue };
+            // A source that can't be reached shows what it had; its view has the error.
+            let known = index
+                .ok()
+                .or_else(|| self.indexes.get(&repo.url).and_then(|c| c.index));
+            let Some(index) = known else { continue };
             for entry in &index.plugins {
                 if !self.policy.allows(&entry.id) {
                     continue;
@@ -323,6 +326,55 @@ impl PluginService {
         .map_err(|e| err("internal", e))
     }
 
+    /// The newest version a source has of a dev-linked plugin, when newer than the linked one.
+    pub(super) fn published(&self, record: &InstalledRecord) -> Option<(Repo, IndexVersion)> {
+        if !self.policy.allows(&record.id) {
+            return None;
+        }
+        self.resolved_repos().into_iter().find_map(|repo| {
+            let index = self.indexes.get(&repo.url)?.index?;
+            let v = updates::pick(&index.get(&record.id)?.versions, None)?;
+            (assert_installable(&v.scope).is_ok()
+                && updates::compare(&v.version, &record.version) == std::cmp::Ordering::Greater)
+                .then(|| (repo, v.clone()))
+        })
+    }
+
+    /// Status and error of a plugin, asking the Node host about one it runs.
+    async fn running_status(&self, id: &str) -> (String, String) {
+        let (own, node) = match self.plugins.lock().await.get(id) {
+            Some(p) => (
+                (p.status.clone(), p.error.clone().unwrap_or_default()),
+                p.node,
+            ),
+            None => return Default::default(),
+        };
+        if !node {
+            return own;
+        }
+        let list = self
+            .node_session_if_running(
+                "",
+                json!({ "type": "plugins.list.request", "requestId": "rs" }),
+            )
+            .await;
+        list.as_ref()
+            .and_then(|l| l["plugins"].as_array()?.iter().find(|p| p["id"] == id))
+            .map(|p| (s(p, "status").to_string(), s(p, "error").to_string()))
+            .unwrap_or(own)
+    }
+
+    fn update_failed(&self, id: &str, version: &str, message: &str, broken: bool) {
+        self.failed_updates.lock().unwrap().insert(
+            id.to_string(),
+            FailedUpdate {
+                version: version.to_string(),
+                message: message.to_string(),
+                broken,
+            },
+        );
+    }
+
     /// Whether the Node host has `id` dev-linked.
     async fn node_dev_linked(&self, id: &str) -> bool {
         if self
@@ -387,13 +439,15 @@ impl PluginService {
             .ok_or_else(|| err("not_found", format!("Unknown repository {repo_url}")))?;
         let _guard = self.manage.lock().await;
         let dev = self.plugins.lock().await.get(&id).map(|p| p.dev.is_some());
-        if dev == Some(true) || (dev.is_none() && self.node_dev_linked(&id).await) {
+        let replace =
+            dev == Some(true) && m.get("replaceDevLink").and_then(Value::as_bool) == Some(true);
+        if (dev == Some(true) && !replace) || (dev.is_none() && self.node_dev_linked(&id).await) {
             return Err(err(
                 "already_installed",
                 format!("{id} is dev-linked; unlink it first"),
             ));
         }
-        if dev.is_some() {
+        if dev == Some(false) {
             return Err(err(
                 "already_installed",
                 format!("{id} is already installed; use update"),
@@ -417,6 +471,15 @@ impl PluginService {
             ));
         }
         self.fetch_and_extract(&id, &v).await?;
+        // Only once the files are here does the link go; its folder stays as it is.
+        let before = self.state.get();
+        let was_active = replace && self.running_status(&id).await.0 == "active";
+        let link = if replace {
+            // Remote control was given to the local copy; only built-in sources keep it.
+            Some(self.unlink(&id, repo.tier != "user").await?)
+        } else {
+            None
+        };
         let record = InstalledRecord {
             id: id.clone(),
             version: v.version.clone(),
@@ -434,6 +497,33 @@ impl PluginService {
             })
             .map_err(|e| err("internal", e.to_string()))?;
         self.load_written(&id).await;
+        if let Some(link) = link.filter(|_| was_active) {
+            let (status, error) = self.running_status(&id).await;
+            if status == "error" {
+                let dir = std::path::PathBuf::from(&link);
+                self.state
+                    .update(|st| {
+                        st.installed.remove(&id);
+                        st.dev_links = before.dev_links;
+                        st.remote_control = before.remote_control;
+                    })
+                    .map_err(|e| err("internal", e.to_string()))?;
+                self.reconcile().await;
+                let (_, node) = self.load_dev_link(&dir, false).await?;
+                self.sync_node(&id, node).await;
+                self.report_features().await;
+                let _ =
+                    tokio::fs::remove_dir_all(self.plugins_dir.join(&id).join(&v.version)).await;
+                let message = format!(
+                    "{} did not start, so the linked folder is back: {error}",
+                    v.version
+                );
+                self.update_failed(&id, &v.version, &message, true);
+                self.changed(Some(&id), "reloaded");
+                return Err(err("update_failed", message));
+            }
+        }
+        self.failed_updates.lock().unwrap().remove(&id);
         self.changed(Some(&id), "installed");
         self.installed_view(&id).await
     }
@@ -503,7 +593,8 @@ impl PluginService {
             ));
         }
         self.fetch_and_extract(&id, &v).await?;
-        let old_version = record.version.clone();
+        let old = record.clone();
+        let was_active = self.running_status(&id).await.0 == "active";
         let next = InstalledRecord {
             version: v.version.clone(),
             granted_capabilities: v.capabilities.clone(),
@@ -516,9 +607,32 @@ impl PluginService {
             })
             .map_err(|e| err("internal", e.to_string()))?;
         self.load_written(&id).await;
-        let _ = tokio::fs::remove_dir_all(self.plugins_dir.join(&id).join(&old_version)).await;
+        let (status, error) = self.running_status(&id).await;
+        if was_active && status == "error" {
+            let back_to = old.version.clone();
+            self.state
+                .update(|st| {
+                    st.installed.insert(id.clone(), old);
+                })
+                .map_err(|e| err("internal", e.to_string()))?;
+            self.load_written(&id).await;
+            let _ = tokio::fs::remove_dir_all(self.plugins_dir.join(&id).join(&v.version)).await;
+            let message = format!("{} did not start, so {back_to} is back: {error}", v.version);
+            self.update_failed(&id, &v.version, &message, true);
+            self.changed(Some(&id), "status");
+            return Err(err("update_failed", message));
+        }
+        self.failed_updates.lock().unwrap().remove(&id);
+        let _ = tokio::fs::remove_dir_all(self.plugins_dir.join(&id).join(&old.version)).await;
         self.changed(Some(&id), "updated");
         self.installed_view(&id).await
+    }
+
+    fn notify(&self, id: &str, message: &str, level: &str) {
+        self.emit(json!({
+            "type": "plugins.notify",
+            "payload": { "pluginId": id, "message": message, "level": level },
+        }));
     }
 
     async fn set_pinned(self: &Arc<Self>, id: &str, pinned: Option<bool>) -> Result<Value, Fail> {
@@ -580,6 +694,7 @@ impl PluginService {
         let _ = tokio::fs::remove_dir_all(self.plugins_dir.join(id)).await;
         let _ = tokio::fs::remove_dir_all(self.data_dir(id)).await;
         self.settings.lock().unwrap().remove(id);
+        self.failed_updates.lock().unwrap().remove(id);
         self.logs.drop_plugin(id);
         self.changed(Some(id), "uninstalled");
         self.report_features().await;
@@ -655,7 +770,7 @@ impl PluginService {
             };
             let range = self.range_for(&record);
             let v = match self
-                .resolve_version(&repo, &record.id, range.as_deref(), true)
+                .resolve_version(&repo, &record.id, range.as_deref(), false)
                 .await
             {
                 Ok(v) => v,
@@ -669,13 +784,31 @@ impl PluginService {
             {
                 continue;
             }
+            let broken = self
+                .failed_updates
+                .lock()
+                .unwrap()
+                .get(&record.id)
+                .is_some_and(|f| f.broken && f.version == v.version);
+            if broken {
+                continue;
+            }
             match self
                 .update(&json!({ "id": record.id, "version": v.version }))
                 .await
             {
-                Ok(_) => updated.push(record.id),
-                Err(Fail(_, e, _)) => {
-                    tracing::warn!(plugin = %record.id, error = %e, "auto-update failed")
+                Ok(_) => {
+                    self.notify(&record.id, &format!("Updated to {}", v.version), "info");
+                    updated.push(record.id)
+                }
+                Err(Fail(code, e, _)) => {
+                    tracing::warn!(plugin = %record.id, error = %e, "auto-update failed");
+                    if code == "update_failed" {
+                        self.notify(&record.id, &e, "error");
+                    } else {
+                        self.update_failed(&record.id, &v.version, &e, false);
+                        self.changed(Some(&record.id), "status");
+                    }
                 }
             }
         }

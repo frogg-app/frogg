@@ -1,5 +1,6 @@
 //! Which computers may join. Approvals are kept on disk, refusals until the hub restarts.
 use super::*;
+use compute_worker::frame::REMOTE_SETTINGS;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -73,6 +74,24 @@ pub fn playwright(hello: &[u8]) -> Vec<String> {
         .take(16)
         .filter_map(|v| v.as_str().map(plain))
         .collect()
+}
+
+/// A worker's own settings, as it says them. Leaves out what this hub doesn't know.
+pub fn own_settings(said: &[u8]) -> BTreeMap<String, u32> {
+    let v: Value = serde_json::from_slice(said).unwrap_or_default();
+    let known = |k: &&str| Some((k.to_string(), v[*k].as_u64()?.try_into().ok()?));
+    REMOTE_SETTINGS.iter().filter_map(known).collect()
+}
+
+/// Changes a person asked for. `None` with anything in it that isn't one.
+pub fn setting_changes(asked: &Value) -> Option<BTreeMap<String, u32>> {
+    let known = |(k, v): (&String, &Value)| {
+        let v = REMOTE_SETTINGS
+            .contains(&k.as_str())
+            .then(|| v.as_u64())??;
+        Some((k.clone(), v.try_into().ok()?))
+    };
+    asked.as_object()?.iter().map(known).collect()
 }
 
 /// What a person set for a worker on this host. It only narrows what the worker's owner allows.

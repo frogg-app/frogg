@@ -103,7 +103,28 @@ const rows = (cpu: number) =>
         "gv7db-tsmq5",
         "TUNA",
         { cpu, gpu: 41, memory: [19_400, 32_600], disk: [1_310_000, 1_907_000] },
-        { jobs: 3, load: [cpu, 70, 95] },
+        {
+          jobs: 3,
+          load: [cpu, 70, 95],
+          own: {
+            known: true,
+            values: {
+              inUseCpuPercent: 75,
+              idleCpuPercent: 95,
+              idleMinutes: 5,
+              acceptBuilds: 1,
+              acceptCi: 1,
+              inUseBrowsers: 3,
+              idleBrowsers: 8,
+              sandboxMemoryMb: 12_288,
+              packCacheMb: 3000,
+              busyCpuPercent: 70,
+              busyMemoryPercent: 80,
+              busyGpuPercent: 50,
+              runOnBattery: 0,
+            },
+          },
+        },
       ),
       worker(
         "k2m9x-w4hpa",
@@ -135,7 +156,7 @@ await run(
         const states = ${JSON.stringify([rows(78), rows(52)])};
         let n = 0;
         ctx.rpc.handle("workers.settings", ({ code, values }) => {
-          if (code !== "gv7db-tsmq5" || values.name !== "Den") throw new Error("wrong settings");
+          if (code !== "gv7db-tsmq5" || values.name !== "Den" || values["pc.inUseCpuPercent"] !== 80 || values["pc.acceptCi"] !== false || values["pc.idleBrowsers"] !== "8") throw new Error("wrong settings");
           for (const s of states) s[1].title = "Den";
           return { ok: true };
         });
@@ -214,6 +235,16 @@ await run(
     await name.fill("Den");
     await page.waitForTimeout(1600);
     if ((await name.inputValue()) !== "Den") throw new Error("the form was drawn again");
+    // The PC's own settings, changed from here.
+    await open.getByText("Most CPU Frogg may use on that PC").waitFor({ timeout: T });
+    const limit = open.getByRole("slider", { name: "While it is in use" });
+    await limit.focus();
+    await page.keyboard.press("ArrowRight");
+    if ((await limit.getAttribute("aria-valuetext")) !== "80%")
+      throw new Error("the slider stayed");
+    await open.getByRole("switch", { name: "Run CI jobs" }).click();
+    await limit.scrollIntoViewIfNeeded();
+    await shot(page, "7-own-settings");
     await open.getByRole("button", { name: "Save" }).click();
     await open.getByText("Saved.").waitFor({ timeout: T });
     await open.locator(".sheet-title", { hasText: "Den" }).waitFor({ timeout: T });
@@ -233,9 +264,11 @@ await run(
     await seg(phone, "Panels & commands").click();
     await phone.getByRole("meter").first().waitFor({ timeout: T });
     await shot(phone, "2-phone");
-    await phone.locator(".pn-plugin-item-open").first().click();
+    await phone.locator(".pn-plugin-item-open").last().click();
     await phone.getByRole("dialog").waitFor({ timeout: T });
     await shot(phone, "5-phone-dialog");
+    await phone.getByRole("slider", { name: "While it is in use" }).scrollIntoViewIfNeeded();
+    await shot(phone, "8-phone-own-settings");
     console.log("ok");
   },
 );

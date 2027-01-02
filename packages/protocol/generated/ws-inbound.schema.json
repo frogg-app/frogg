@@ -275,6 +275,9 @@
                   "items": {
                     "type": "string"
                   }
+                },
+                "replaceDevLink": {
+                  "type": "boolean"
                 }
               },
               "required": [

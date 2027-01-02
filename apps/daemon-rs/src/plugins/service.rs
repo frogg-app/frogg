@@ -45,7 +45,9 @@ const HOST_FEATURES: [&str; 11] = [
     "ui.notices",
     "agents.environment",
 ];
-const AUTO_UPDATE_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+/// How often the sources are read for updates, and when first after startup.
+const CHECK_EVERY: Duration = Duration::from_secs(60 * 60);
+const FIRST_CHECK: Duration = Duration::from_secs(60);
 const ACTIVATE_TIMEOUT: Duration = Duration::from_secs(15);
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const AUTO_UPDATE_MODES: [&str; 3] = ["off", "brand-repos", "all"];
@@ -245,6 +247,8 @@ pub struct PluginService {
     /// Repo indexes, for "update available" on the plugins this service runs.
     indexes: super::updates::IndexCache,
     refreshing: AtomicBool,
+    /// The last update of a plugin that failed, until one works.
+    failed_updates: Mutex<HashMap<String, FailedUpdate>>,
     /// `exclusive`: one install, update, uninstall or repo change at a time.
     manage: tokio::sync::Mutex<()>,
     /// Hot-reload watchers of dev links, by plugin id.
@@ -304,6 +308,15 @@ pub fn read_manifest(dir: &Path) -> Result<Value, (bool, String)> {
         )),
         None => Err((false, format!("{}: apiVersion is required", file.display()))),
     }
+}
+
+/// `plugins[].updateError`.
+#[derive(Debug, Clone)]
+struct FailedUpdate {
+    version: String,
+    message: String,
+    /// The version was tried and did not start: updating by itself does not try it again.
+    broken: bool,
 }
 
 static GLOBAL: OnceLock<std::sync::Weak<PluginService>> = OnceLock::new();
@@ -412,6 +425,7 @@ impl PluginService {
             audit: Default::default(),
             indexes: Default::default(),
             refreshing: Default::default(),
+            failed_updates: Default::default(),
             manage: Default::default(),
             dev_watchers: Default::default(),
         });
@@ -566,11 +580,15 @@ impl PluginService {
         self.refresh_own_updates().await;
         let me = Arc::downgrade(self);
         tokio::spawn(async move {
-            let mut every = tokio::time::interval(AUTO_UPDATE_EVERY);
-            every.tick().await;
+            let first = tokio::time::Instant::now() + FIRST_CHECK;
+            let mut every = tokio::time::interval_at(first, CHECK_EVERY);
+            // After the computer slept, one check is enough.
+            every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 every.tick().await;
                 let Some(me) = me.upgrade() else { return };
+                let ids = me.update_records().await;
+                me.read_sources(ids).await;
                 me.auto_update().await;
             }
         });
@@ -750,6 +768,7 @@ impl PluginService {
             "remoteControl": self.policy.remote_control,
             "allowRemoteControl": self.owner_allows_remote_control(),
             "autoUpdate": self.auto_update_mode(),
+            "updateCheckMinutes": CHECK_EVERY.as_secs() / 60,
         })
     }
 
@@ -1359,16 +1378,31 @@ impl PluginService {
             .update_for(&url, &record.id, &record.version, range)
     }
 
-    /// Refetches stale indexes of the repos the plugins this service runs came from, in the
-    /// background; clients refetch when an update appears or goes.
-    fn refresh_updates(self: &Arc<Self>, ids: Vec<(String, InstalledRecord)>) {
-        if cfg!(test) {
-            return;
+    /// The newer version a source has: of an installed plugin, or of a dev link's plugin.
+    fn offered(&self, record: &InstalledRecord) -> Option<String> {
+        if record.tier == "dev" {
+            self.published(record).map(|(_, v)| v.version)
+        } else {
+            self.cached_update(record)
         }
+    }
+
+    /// Refetches stale indexes of the repos these plugins could be updated from; clients refetch
+    /// when an update appears or goes.
+    async fn read_sources(self: &Arc<Self>, ids: Vec<(String, InstalledRecord)>) {
         let repos: Vec<(String, String)> = {
             let mut seen = Vec::new();
             for (_, r) in &ids {
-                if let Some(repo) = self.find_repo(&r.repo_url) {
+                // A dev link came from no source: any may have its plugin.
+                let from: Vec<(String, String)> = if r.tier == "dev" {
+                    self.resolved_repos()
+                        .into_iter()
+                        .map(|r| (r.url, r.public_key))
+                        .collect()
+                } else {
+                    self.find_repo(&r.repo_url).into_iter().collect()
+                };
+                for repo in from {
                     if self.indexes.stale(&repo.0) && !seen.contains(&repo) {
                         seen.push(repo);
                     }
@@ -1379,44 +1413,70 @@ impl PluginService {
         if repos.is_empty() || self.refreshing.swap(true, Ordering::SeqCst) {
             return;
         }
-        let me = self.clone();
-        tokio::spawn(async move {
-            let before: Vec<Option<String>> =
-                ids.iter().map(|(_, r)| me.cached_update(r)).collect();
-            for (url, key) in repos {
-                match super::updates::fetch_index(&url, &key).await {
-                    Ok(index) => me.indexes.put(&url, Some(index)),
-                    Err(e) => {
-                        tracing::debug!(url, error = %e, "plugin index fetch failed");
-                        me.indexes.put(&url, None);
-                    }
-                }
+        let before: Vec<Option<String>> = ids.iter().map(|(_, r)| self.offered(r)).collect();
+        for (url, key) in repos {
+            let r = super::updates::fetch_index(&url, &key).await;
+            if let Err(e) = &r {
+                tracing::warn!(url, error = %e, "could not read a plugin source");
             }
-            me.refreshing.store(false, Ordering::SeqCst);
-            let after: Vec<Option<String>> = ids.iter().map(|(_, r)| me.cached_update(r)).collect();
-            for (((id, _), b), a) in ids.iter().zip(before).zip(after) {
-                if b != a {
-                    me.changed(Some(id), "status");
-                }
+            self.indexes.put_result(&url, r);
+        }
+        self.refreshing.store(false, Ordering::SeqCst);
+        for ((id, r), was) in ids.iter().zip(before) {
+            if self.offered(r) != was {
+                self.changed(Some(id), "status");
             }
-        });
+        }
     }
 
-    async fn refresh_own_updates(self: &Arc<Self>) {
-        let ids: Vec<(String, InstalledRecord)> = self
-            .plugins
+    async fn update_records(&self) -> Vec<(String, InstalledRecord)> {
+        self.plugins
             .lock()
             .await
             .iter()
-            .filter(|(_, p)| !p.node && p.dev.is_none())
             .map(|(id, p)| (id.clone(), p.record.clone()))
-            .collect();
-        self.refresh_updates(ids);
+            .collect()
+    }
+
+    /// Reads stale sources in the background.
+    async fn refresh_own_updates(self: &Arc<Self>) {
+        if cfg!(test) {
+            return;
+        }
+        let ids = self.update_records().await;
+        let me = self.clone();
+        tokio::spawn(async move { me.read_sources(ids).await });
+    }
+
+    /// What this service knows of a plugin's updates, whichever host runs it.
+    fn add_update_state(&self, v: &mut Value, p: &Loaded) {
+        let id = &p.record.id;
+        if p.dev.is_some() {
+            v["published"] = match self.published(&p.record) {
+                Some((repo, ver)) => json!({
+                    "version": ver.version, "apiVersion": ver.api_version,
+                    "capabilities": ver.capabilities, "repoUrl": repo.url, "repoName": repo.name,
+                }),
+                None => Value::Null,
+            };
+        } else {
+            v["updateAvailable"] = json!(self.cached_update(&p.record));
+        }
+        v["updateError"] = match self.failed_updates.lock().unwrap().get(id) {
+            Some(f) => json!({ "version": f.version, "message": f.message }),
+            None => Value::Null,
+        };
     }
 
     // ------------------------------------------------------------------- views
 
     fn view(&self, p: &Loaded) -> Value {
+        let mut v = self.base_view(p);
+        self.add_update_state(&mut v, p);
+        v
+    }
+
+    fn base_view(&self, p: &Loaded) -> Value {
         let m = &p.manifest;
         let opt = |k: &str| m.get(k).cloned().unwrap_or(Value::Null);
         if let Some(dir) = &p.dev {
@@ -1496,16 +1556,13 @@ impl PluginService {
             let plugins = self.plugins.lock().await;
             for (id, p) in plugins.iter() {
                 let view = match node_views.get(id) {
-                    Some(nv) if p.node => nv.clone(),
-                    Some(nv) => {
-                        // The host's cache may be fresher (it just fetched the catalog).
-                        let mut v = self.view(p);
-                        if !nv["updateAvailable"].is_null() && p.record.pinned != Some(true) {
-                            v["updateAvailable"] = nv["updateAvailable"].clone();
-                        }
+                    Some(nv) if p.node => {
+                        // The Node host reads no sources.
+                        let mut v = nv.clone();
+                        self.add_update_state(&mut v, p);
                         v
                     }
-                    None => self.view(p),
+                    _ => self.view(p),
                 };
                 out.insert(id.clone(), view);
             }
@@ -1966,10 +2023,7 @@ impl PluginService {
             }
             let plugins = self.plugins.lock().await;
             if let Some(p) = plugins.get(&pid).filter(|p| !p.node) {
-                let update = reply["payload"]["plugin"]["updateAvailable"].clone();
-                let mut v = self.view(p);
-                v["updateAvailable"] = update;
-                reply["payload"]["plugin"] = v;
+                reply["payload"]["plugin"] = self.view(p);
             }
         }
         out

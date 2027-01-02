@@ -18,6 +18,7 @@ use super::plugins_hub::{
     api_of, change_version, is_dev, open_sig, rc_allowed, remote_capable, show_list, update_plugin,
     Contrib, Open, PlIcon, PlToggle,
 };
+use super::plugins_updates::{due, failure, use_published};
 use super::util::Ask;
 use crate::components::{Button, ButtonKind, Ico, Icon, Seg, Select, SelectOption, Switch};
 use crate::i18n::{t, t_with};
@@ -265,7 +266,7 @@ fn kv(k: &'static str, v: String) -> impl IntoView {
 
 #[component]
 fn OverviewTab(l: Lists, ask: RwSignal<Option<Ask>>, p: Value) -> impl IntoView {
-    let update = p["updateAvailable"].as_str().map(str::to_owned);
+    let update = due(&p);
     let dev = is_dev(&p);
     let id = s(&p, "id");
     let busy = Signal::derive(move || l.busy.get().as_deref() == Some(id.as_str()));
@@ -287,11 +288,12 @@ fn OverviewTab(l: Lists, ask: RwSignal<Option<Ask>>, p: Value) -> impl IntoView 
     let p3 = StoredValue::new(p.clone());
     view! {
         {p["description"].as_str().map(|d| view! { <p class="pl-lead">{d.to_owned()}</p> })}
-        {update.filter(|_| !dev).map(|u| view! {
+        {failure(&p).map(|e| view! { <span class="pn-error-inline">{e}</span> })}
+        {update.map(|u| view! {
             <div class="pl-banner ok">
-                <span>{t_with("plg.update_ready", &[("version", &u)])}</span>
+                <span>{t_with(if dev { "plg.published.ready" } else { "plg.update_ready" }, &[("version", &u)])}</span>
                 <span class="pn-grow"></span>
-                <Button kind=ButtonKind::Primary label=Signal::derive(|| t("plg.update").to_owned()) disabled=busy on_press=Callback::new(move |_| update_plugin(l, ask, &p2)) />
+                <Button kind=ButtonKind::Primary label=Signal::derive(move || if dev { t_with("plg.published.use", &[("version", &u)]) } else { t("plg.update").to_owned() }) disabled=busy on_press=Callback::new(move |_| if dev { use_published(l, ask, &p2) } else { update_plugin(l, ask, &p2) }) />
             </div>
         })}
         <div class="pl-grp t-label">{move || t("plg.d.about")}</div>
