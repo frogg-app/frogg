@@ -232,6 +232,12 @@ pub fn host_time() -> Option<u64> {
     host::time()
 }
 
+/// All that runs without a sandbox now.
+#[cfg(windows)]
+pub fn host_processes() -> std::collections::HashSet<usize> {
+    host::processes()
+}
+
 #[cfg(target_os = "linux")]
 pub use os::cpu_time;
 #[cfg(not(windows))]
@@ -460,6 +466,35 @@ mod host {
             std::thread::sleep(Duration::from_millis(50));
         }
         crate::say!("could not empty the jobs' folder");
+    }
+
+    /// The IDs of all that is in the job object, also in others inside it.
+    pub fn processes() -> std::collections::HashSet<usize> {
+        let job = JOB.lock().unwrap();
+        if *job == 0 {
+            return Default::default();
+        }
+        // JOBOBJECT_BASIC_PROCESS_ID_LIST: two u32, how many there are and are listed, then the IDs.
+        let mut buf = vec![0usize; 1024];
+        loop {
+            let ok = unsafe {
+                QueryInformationJobObject(
+                    *job as _,
+                    JobObjectBasicProcessIdList,
+                    buf.as_mut_ptr().cast(),
+                    size_of_val(&buf[..]) as u32,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok != 0 {
+                let listed = buf[0] >> 32;
+                return buf[1..].iter().take(listed).copied().collect();
+            }
+            if buf.len() > 1 << 16 {
+                return Default::default();
+            }
+            buf = vec![0; buf.len() * 4];
+        }
     }
 
     pub fn time() -> Option<u64> {

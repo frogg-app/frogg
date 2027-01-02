@@ -139,13 +139,16 @@ Then:
   something running. Don't build releases on such a PC unless every agent on the host is trusted.
 - A job object takes the sandbox's place for ending things: all the helper starts is in it, and Windows ends
   it when the worker stops the helper, quits or crashes. The jobs' folder (`work` in the settings folder) is
-  emptied then, and before each CI job. CPU use is read from that job object.
+  emptied then, and before each CI job.
+- CPU use is counted in cycles per process, since 0.8.10. On the first real PC (2026-12-31, a trimmed Windows 11) the
+  usual times, and Task Manager's counters, saw one core of eight under load. The PC then looked idle when it was
+  busy, and a build looked like someone else's work.
 - Jobs keep a home and temp folder of their own in `work`, so they don't write to the owner's profile unless
   they mean to.
 - Changing the setting ends running jobs and reconnects, so that Frogg hears which way it is.
 
 Code: `host` in `src/bin/frogg-worker/sandbox.rs`. Tested on Linux through the development build, which runs
-the same way. **Not yet run on a real Windows PC.**
+the same way. On a real PC a CI job started and ran, but none has finished yet.
 
 ## Phases
 
