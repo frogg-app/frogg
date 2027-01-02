@@ -25,7 +25,7 @@
   color: var(--cyan2);
 }
 .dp-small {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
 }
 .dp-link {
   display: inline-flex;

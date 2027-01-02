@@ -37,7 +37,7 @@
   padding: 4px 8px;
   background: var(--panel);
   border: var(--bw) solid var(--line);
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--text);
   white-space: nowrap;
   pointer-events: none;
@@ -68,7 +68,7 @@
     stroke calc(var(--dur-medium, 200ms) * var(--motion)) var(--ease);
 }
 .ctx-pct {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
 }
 
@@ -79,7 +79,7 @@
 }
 .slash-head {
   padding: 10px 14px 4px;
-  font-size: calc(9.5px * var(--text-scale));
+  font-size: max(10.5px, calc(9.5px * var(--text-scale)));
 }
 .slash .slash-opt {
   width: calc(100% - 8px);
@@ -100,7 +100,7 @@
 /* ----- stash and shell notes ----------------------------------------------------------- */
 .composer-note {
   margin-bottom: 6px;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
@@ -187,7 +187,7 @@
   background: var(--mint);
 }
 .composer .att-up {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--muted);
   white-space: nowrap;
 }
@@ -445,7 +445,7 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--muted);
 }
 .composer-bar .dict-ok:not(:disabled) {

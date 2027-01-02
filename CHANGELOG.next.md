@@ -14,6 +14,12 @@ Short notes for each Frogg Next release, newest first.
   leaves it.
 - Settings and other fixed-width pages are centred in the layouts with a centred conversation, tools
   along the top or no list beside them.
+- Every theme was checked for readability and reach. Code comments, hints on highlighted rows and
+  unselected tabs are easier to read, and no scaled text is smaller than 10 px.
+- The rail no longer opens again over the list right after you pick a tool.
+- Names cut short in the session list and Inbox show in full on hover, small buttons are easier to hit,
+  and switches and fields in Settings have names for screen readers.
+- The Sidebar layout leaves more room for sessions in shorter windows.
 - Midnight opens in Islands, Forest in Top bar, Dawn in Dock and Phosphor in Workbench.
 - Drag the lines between panes to resize the session list, the changes and terminals pane and the
   conversation. Each layout remembers its sizes; double-click a line to reset it.

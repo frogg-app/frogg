@@ -179,10 +179,10 @@
   gap: 8px;
 }
 .st-tag {
-  font-size: calc(10px * var(--text-scale));
+  font-size: max(10.5px, calc(10px * var(--text-scale)));
   letter-spacing: var(--label-tracking);
   font-weight: 600;
-  color: var(--k);
+  color: color-mix(in srgb, var(--k) 88%, var(--text));
 }
 .st-row {
   display: flex;
@@ -376,7 +376,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: calc(9px * var(--text-scale));
+  font-size: max(10.5px, calc(9px * var(--text-scale)));
   font-weight: 700;
   color: var(--on-accent);
   flex: none;
@@ -435,7 +435,7 @@
   text-overflow: ellipsis;
 }
 .vw-act {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
 }
 .vw-act.active {

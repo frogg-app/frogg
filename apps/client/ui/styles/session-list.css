@@ -341,6 +341,10 @@
   color: var(--faint);
   white-space: nowrap;
 }
+/* On a tinted row the faint colour gets too close to its ground. */
+.srow2:is(.on, .unread, :hover) .sl-sub {
+  color: color-mix(in srgb, var(--muted) 85%, var(--text));
+}
 .sl-prov:has(+ .sl-acct)::after {
   content: " ·";
 }

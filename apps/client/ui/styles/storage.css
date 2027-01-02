@@ -12,7 +12,7 @@
   flex: 1;
 }
 .sto-small {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
 }
 .sto-trunc {
   white-space: nowrap;
@@ -89,7 +89,7 @@
 }
 .sto-pill {
   --tone: var(--muted);
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   padding: 1px 7px;
   border: var(--bw) solid color-mix(in oklch, var(--tone) 38%, transparent);
   color: var(--tone);
@@ -373,7 +373,7 @@
 }
 .sto-tb.frame .sto-tb-label {
   font-weight: 600;
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
 }
 .sto-tb-label s {
   text-decoration: none;
@@ -653,7 +653,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   padding: 4px 2px;
 }
 .sto-age-legend i {

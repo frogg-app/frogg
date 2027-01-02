@@ -180,6 +180,8 @@ pub fn Rail() -> impl IntoView {
 
     let pick = move |id: Tool| {
         app.ui.pick_tool(id);
+        // A wait started by hovering would open the rail again over the list just picked.
+        RailCtl::bump(ctl.dwell_gen);
         ctl.picked.set_value(Some(id));
         if !pinned.get_untracked() {
             ctl.fold();
@@ -206,7 +208,7 @@ pub fn Rail() -> impl IntoView {
                     class="ri-press"
                     aria-label=move || super::tools::name(id)
                     title=move || tip(super::tools::name(id).to_string())
-                    aria-selected=move || on.get().to_string()
+                    aria-current=move || on.get().then_some("page")
                     on:click=move |_| pick(id)
                     on:pointerenter=move |_| ctl.item_hover(id)
                     on:focus=move |ev| ctl.item_focus(ev)

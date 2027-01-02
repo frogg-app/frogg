@@ -265,7 +265,7 @@
 }
 .av-when {
   flex: none;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--muted);
 }
 .av-title {

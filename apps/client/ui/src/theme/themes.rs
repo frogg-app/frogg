@@ -134,7 +134,7 @@ pub const GRAPHITE: ThemeDef = ThemeDef {
     label_tint: None,
     syntax: &[
         ("keyword", "#c792ea"),
-        ("comment", "#6c757d"),
+        ("comment", "#8e959b"),
         ("string", "#c3e88d"),
         ("number", "#f78c6c"),
         ("literal", "#f78c6c"),
@@ -229,7 +229,7 @@ pub const GRAPHITE_LIGHT: ThemeDef = ThemeDef {
     ]),
     syntax: &[
         ("keyword", "#7a3cb8"),
-        ("comment", "#5f6873"),
+        ("comment", "#5b646e"),
         ("string", "#1b6b33"),
         ("number", "#9a4a00"),
         ("literal", "#9a4a00"),
@@ -427,7 +427,7 @@ pub const MATERIAL: ThemeDef = ThemeDef {
     label_tint: None,
     syntax: &[
         ("keyword", "#c2a5e6"),
-        ("comment", "#7c8088"),
+        ("comment", "#93979e"),
         ("string", "#a8d4a2"),
         ("number", "#e3a679"),
         ("literal", "#e3a679"),
@@ -567,7 +567,7 @@ pub const BLUE_TECH: ThemeDef = ThemeDef {
     label_tint: None,
     syntax: &[
         ("keyword", "#8b7cf6"),
-        ("comment", "#5f6b6e"),
+        ("comment", "#7f898b"),
         ("string", "#7fe3b2"),
         ("number", "#f5b84a"),
         ("literal", "#f5b84a"),
@@ -1084,7 +1084,7 @@ pub const MIDNIGHT: ThemeDef = ThemeDef {
     label_tint: None,
     syntax: &[
         ("keyword", "#c2a5ff"),
-        ("comment", "#6f6f8c"),
+        ("comment", "#86869e"),
         ("string", "#a5e0b5"),
         ("number", "#f5b97f"),
         ("literal", "#f5b97f"),
@@ -1192,7 +1192,7 @@ pub const FOREST: ThemeDef = ThemeDef {
     label_tint: None,
     syntax: &[
         ("keyword", "#d6a8e0"),
-        ("comment", "#6b7a70"),
+        ("comment", "#7e8b83"),
         ("string", "#b5d88a"),
         ("number", "#e8a87a"),
         ("literal", "#e8a87a"),
@@ -1372,7 +1372,7 @@ pub const PHOSPHOR: ThemeDef = ThemeDef {
     label_tint: None,
     syntax: &[
         ("keyword", "#ffb000"),
-        ("comment", "#7a6d55"),
+        ("comment", "#918672"),
         ("string", "#c5d86d"),
         ("number", "#ff8f3f"),
         ("literal", "#ff8f3f"),

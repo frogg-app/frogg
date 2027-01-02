@@ -266,7 +266,7 @@
   text-align: left;
 }
 .col-search-k {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
 }
 
 /* Column foot: the shared status line restacked, then Settings. */
@@ -404,7 +404,7 @@
   white-space: nowrap;
 }
 .snav-badge {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
 }
 .snav-more {
@@ -413,6 +413,24 @@
 .snav-h {
   padding: 18px 10px 4px;
   color: var(--faint);
+}
+
+/* Shorter windows: the tools take less of the column, which leaves more of the list. */
+@media (max-height: 1000px) {
+  .snav {
+    padding-top: 8px;
+  }
+  .snav-top {
+    padding-bottom: 6px;
+  }
+  .snav-new,
+  .snav-row {
+    padding-block: 4px;
+    font-size: calc(13.5px * var(--text-scale));
+  }
+  .snav-h {
+    padding-top: 10px;
+  }
 }
 
 /* ================= Session header (data-header) ================= */
@@ -558,7 +576,7 @@
 }
 /* grouped: small group headings, a search line and the keys footer. */
 :root[data-menu="grouped"] .select-menu .opt-head {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   text-transform: none;
   letter-spacing: 0;
   padding: 8px 8px 4px;
@@ -714,6 +732,10 @@
   position: absolute;
   top: -6px;
   left: 12px;
+}
+/* Beside a name the badge needs room of its own. */
+.nv-item.named:has(.badge) {
+  gap: 12px;
 }
 .nv-sep {
   flex: none;

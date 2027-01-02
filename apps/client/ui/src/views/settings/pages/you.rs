@@ -1096,6 +1096,7 @@ pub fn Notifications() -> impl IntoView {
                 <TextField
                     value=Signal::derive(move || prefs.text("quietFrom"))
                     on_change=Callback::new(move |v: String| prefs.set("quietFrom", v))
+                    label="Quiet hours from"
                     width=70.0
                     mono=true
                 />
@@ -1103,6 +1104,7 @@ pub fn Notifications() -> impl IntoView {
                 <TextField
                     value=Signal::derive(move || prefs.text("quietTo"))
                     on_change=Callback::new(move |v: String| prefs.set("quietTo", v))
+                    label="Quiet hours to"
                     width=70.0
                     mono=true
                 />

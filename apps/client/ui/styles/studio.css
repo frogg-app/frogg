@@ -252,7 +252,7 @@
 .theme-card-layout {
   margin-top: auto;
   padding-top: 2px;
-  color: var(--faint);
+  color: var(--muted);
 }
 
 /* ---- Layout cards: each layout drawn from its own values ---- */

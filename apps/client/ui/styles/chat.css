@@ -31,7 +31,7 @@
   min-height: 15px;
 }
 .chat-crumb {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -471,7 +471,7 @@
   white-space: nowrap;
 }
 .tool-meta {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
   white-space: nowrap;
 }
@@ -644,7 +644,7 @@
   white-space: nowrap;
 }
 .perm-keys {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
   opacity: 0;
   transition: opacity calc(var(--dur-short, 140ms) * var(--motion)) var(--ease);
@@ -1021,7 +1021,7 @@
   color: var(--faint);
 }
 .sw-time {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
   font-variant-numeric: tabular-nums;
 }
@@ -1054,7 +1054,7 @@
 }
 .sw-activity {
   margin: 1px 0 0 18px;
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1069,7 +1069,7 @@
 }
 .sw-port {
   padding: 0 4px;
-  font-size: calc(10px * var(--text-scale));
+  font-size: max(10.5px, calc(10px * var(--text-scale)));
   color: var(--muted);
   background: var(--wash);
   border: var(--bw) solid var(--line2);
@@ -1079,11 +1079,11 @@
   align-items: center;
   min-height: 22px;
   padding-left: 16px;
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
 }
 .tool-live {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--cyan2);
   font-variant-numeric: tabular-nums;
 }
@@ -1348,7 +1348,7 @@
   white-space: nowrap;
 }
 .att-up {
-  font-size: calc(9.5px * var(--text-scale));
+  font-size: max(10.5px, calc(9.5px * var(--text-scale)));
 }
 .att-x {
   display: inline-flex;
@@ -1396,7 +1396,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
 }
 .ctx-track {
@@ -1531,7 +1531,7 @@
 .tl-user-queued {
   display: block;
   margin-bottom: 2px;
-  font-size: calc(var(--label-size) * var(--text-scale));
+  font-size: max(10.5px, calc(var(--label-size) * var(--text-scale)));
   letter-spacing: var(--label-tracking);
   text-transform: var(--label-transform);
   line-height: 16px;
@@ -1612,7 +1612,7 @@
   align-items: center;
   gap: 6px;
   margin-top: 6px;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
 }
 .tl-msg.theirs .tl-msg-meta {
@@ -1627,7 +1627,7 @@
   position: absolute;
   top: -16px;
   right: 0;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   line-height: 14px;
   color: var(--faint);
   white-space: nowrap;
@@ -1769,12 +1769,12 @@
   color: var(--cyan2);
 }
 .tl-relay-id {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--violet);
   flex-shrink: 0;
 }
 .tl-relay-where {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
   flex-shrink: 100;
   min-width: 0;
@@ -2378,7 +2378,7 @@
 }
 .cwd-path {
   font-family: var(--font-mono);
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
   white-space: nowrap;
   overflow: hidden;

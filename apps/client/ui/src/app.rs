@@ -32,6 +32,7 @@ pub fn App() -> impl IntoView {
     });
     if state::preview::on() {
         state::preview::start(app);
+        keys::install();
         return view! {
             <Shell />
             <Palette />

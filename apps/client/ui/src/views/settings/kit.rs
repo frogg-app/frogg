@@ -2,6 +2,7 @@
 //! sections, rows, toggles, short fields, banners, list items, inline confirms and request state.
 //! Styles live in `styles/flows.css`.
 
+use leptos::context::Provider;
 use leptos::prelude::*;
 
 use crate::components::{Button, ButtonKind, Ico, Icon};
@@ -35,7 +36,9 @@ pub fn Row(
                     <span class="set-row-hint" class:bad=move || bad.get()>{h}</span>
                 })}
             </div>
-            {children.map(|c| view! { <div class="set-row-ctl">{c()}</div> })}
+            {children.map(|c| view! {
+                <Provider value=RowLabel(label)><div class="set-row-ctl">{c()}</div></Provider>
+            })}
         </div>
     }
 }
@@ -47,7 +50,16 @@ pub fn Toggle(
     #[prop(optional, into)] disabled: Signal<bool>,
     #[prop(optional, into)] label: String,
 ) -> impl IntoView {
+    let label = if label.is_empty() { row_label() } else { label };
     view! { <crate::components::Switch value=value on_change=on_change disabled=disabled aria_label=label /> }
+}
+
+/// The label of the row a control is in: its name for a screen reader when it has none itself.
+#[derive(Clone, Copy)]
+struct RowLabel(Signal<String>);
+
+fn row_label() -> String {
+    use_context::<RowLabel>().map_or_else(String::new, |l| l.0.get_untracked())
 }
 
 /// A toggle bound to a boolean device pref.
@@ -123,6 +135,7 @@ pub fn NumField(
         <span class="numfield">
             <input
                 class="set-input t-mono"
+                aria-label=row_label()
                 style=format!("width:{width}px")
                 inputmode="decimal"
                 placeholder=placeholder
@@ -153,7 +166,9 @@ pub fn TextField(
     #[prop(optional, into)] placeholder: Signal<String>,
     #[prop(optional)] mono: bool,
     #[prop(optional, into)] disabled: Signal<bool>,
+    #[prop(optional, into)] label: Option<String>,
 ) -> impl IntoView {
+    let label = label.unwrap_or_else(row_label);
     let draft = RwSignal::new(None::<String>);
     let commit = move || {
         if let Some(d) = draft.get_untracked() {
@@ -165,6 +180,7 @@ pub fn TextField(
         <input
             class=if mono { "set-input t-mono" } else { "set-input" }
             style=format!("width:{width}px")
+            aria-label=label
             spellcheck="false"
             autocomplete="off"
             disabled=move || disabled.get()

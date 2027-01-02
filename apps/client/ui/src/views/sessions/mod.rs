@@ -1864,7 +1864,7 @@ fn Row(
             // Tech look hides these and draws the rows below; Clean hides those (session-list.css).
             <StatusIcon bucket=bucket />
             <div class="sl-mid">
-                <span class="sl-t">
+                <span class="sl-t" title=move || it().s.agent.title_or_untitled()>
                     {move || crate::state::processes::is_unloaded(&it().s.agent.raw).then(|| view! {
                         <span class="proc-unloaded" title="Unloaded. Its next prompt resumes it." aria-label="Unloaded"></span>
                     })}
@@ -1924,7 +1924,7 @@ fn Row(
                         view! { <StatusGlyph bucket=bucket.get() /> }.into_any()
                     }}
                 </span>
-                <span class="srow2-title">
+                <span class="srow2-title" title=move || it().s.agent.title_or_untitled()>
                     {move || crate::state::processes::is_unloaded(&it().s.agent.raw).then(|| view! {
                         <span class="proc-unloaded" title="Unloaded. Its next prompt resumes it." aria-label="Unloaded"></span>
                     })}

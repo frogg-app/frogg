@@ -70,7 +70,7 @@
 .br-diag-meta {
   margin-left: auto;
   color: var(--faint);
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
 }
 .br-chev {
   display: inline-flex;
@@ -91,7 +91,7 @@
   background: var(--panel);
   border-left: 2px solid var(--line2);
   color: var(--muted);
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   white-space: pre-wrap;
   word-break: break-word;
   user-select: text;

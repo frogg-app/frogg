@@ -46,7 +46,7 @@
   padding: 8px 14px 12px;
   border-top: var(--bw) solid var(--line);
   color: var(--muted);
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -78,7 +78,7 @@
   padding: 16px 16px 6px;
 }
 .set-scope-host {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -116,7 +116,7 @@
   min-width: 0;
 }
 .set-jump-page {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
 }
 .set-nav-empty {
@@ -159,7 +159,7 @@
 }
 .set-badge {
   padding: 4px 8px;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--violet);
   background: color-mix(in srgb, var(--violet) 12%, transparent);
   white-space: nowrap;
@@ -346,7 +346,7 @@
   padding: 1px 6px;
   border: var(--bw) solid var(--tint, var(--muted));
   color: var(--tint, var(--muted));
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
 }
 .set-banner {
   display: flex;
@@ -1008,12 +1008,12 @@
 }
 .hrow-badge {
   padding: 0 5px;
-  font-size: calc(10px * var(--text-scale));
+  font-size: max(10.5px, calc(10px * var(--text-scale)));
   color: var(--muted);
   background: var(--wash2);
 }
 .hrow-active {
-  font-size: calc(9.5px * var(--text-scale));
+  font-size: max(10.5px, calc(9.5px * var(--text-scale)));
   color: var(--cyan2);
 }
 .hrow-endpoint {
@@ -1023,11 +1023,11 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--faint);
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
 }
 .hrow-err {
   color: var(--coral);
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -1070,7 +1070,7 @@
 }
 .hosts-sub {
   color: var(--faint);
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
 }
 .hosts-empty {
   display: block;
@@ -1325,10 +1325,10 @@
   justify-content: center;
   border: var(--bw) solid var(--line2);
   color: var(--faint);
-  font-size: calc(10px * var(--text-scale));
+  font-size: max(10.5px, calc(10px * var(--text-scale)));
 }
 .ob-glyph .t-mono {
-  font-size: calc(10px * var(--text-scale));
+  font-size: max(10.5px, calc(10px * var(--text-scale)));
   color: inherit;
 }
 .ob-glyph.on {
@@ -1595,7 +1595,7 @@
   transition: width calc(var(--dur-long, 600ms) * var(--motion)) var(--ease);
 }
 .ob-count {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--muted);
 }
 .ob-progress-wrap {
@@ -1693,7 +1693,7 @@ body:has(.chat-composer) .ob-chip-place.phone {
   color: var(--cyan2);
 }
 .ob-chip-n {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--muted);
 }
 .ob-chip-done {
@@ -2040,7 +2040,7 @@ body:has(.chat-composer) .ob-chip-place.phone {
   align-items: center;
   gap: 5px;
   padding: 2px 8px;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--muted);
   border: var(--bw) solid var(--line);
 }

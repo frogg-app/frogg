@@ -111,13 +111,13 @@ pub fn InboxPanel() -> impl IntoView {
                                                 <Brackets on=on />
                                                 <div class="srow2-top">
                                                     <span class="srow2-glyph"><StatusGlyph bucket=b /></span>
-                                                    <span class="srow2-title strong">{move || cur().agent.title_or_untitled()}</span>
+                                                    <span class="srow2-title strong" title=move || cur().agent.title_or_untitled()>{move || cur().agent.title_or_untitled()}</span>
                                                     <span class="t-mono srow2-time">{move || ago(&cur().attention_at())}</span>
                                                     <Show when=move || cur().agent.requires_attention == Some(true)>
                                                         <span class="unread-dot"></span>
                                                     </Show>
                                                 </div>
-                                                <span class="t-mono inbox-summary">{move || summary(&cur())}</span>
+                                                <span class="t-mono inbox-summary" title=move || summary(&cur())>{move || summary(&cur())}</span>
                                             </button>
                                         }
                                     }

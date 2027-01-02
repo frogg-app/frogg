@@ -358,7 +358,7 @@ button.sb-seg:hover {
   background: color-mix(in srgb, var(--amber) 14%, transparent);
 }
 .sb-needs .sb-t {
-  color: var(--amber);
+  color: color-mix(in srgb, var(--amber) 85%, var(--text));
 }
 .dot {
   width: 6px;
@@ -410,7 +410,7 @@ button.sb-seg:hover {
   color: var(--cyan2);
 }
 .tab-l {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
   transition: color calc(var(--dur-medium, 200ms) * var(--motion)) var(--ease-std, ease-out);
 }
@@ -572,7 +572,7 @@ button.sb-seg:hover {
   color: var(--cyan2);
 }
 .palette-hint {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
 }
 .palette-empty {
   display: block;
@@ -707,7 +707,7 @@ button.sb-seg:hover {
   margin-bottom: 5px;
 }
 .toast-tag {
-  font-size: calc(9.5px * var(--text-scale));
+  font-size: max(10.5px, calc(9.5px * var(--text-scale)));
   color: var(--k);
 }
 .toast-ok {
@@ -807,7 +807,7 @@ button.sb-seg:hover {
 }
 .group-count {
   color: var(--faint);
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
 }
 .stub-note {
   display: flex;
@@ -853,7 +853,7 @@ button.sb-seg:hover {
   color: var(--cyan2);
 }
 .srow-meta {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
   white-space: nowrap;
   overflow: hidden;
@@ -1042,7 +1042,7 @@ button.sb-seg:hover {
   font-size: calc(13px * var(--text-scale));
 }
 .host-addr {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
   white-space: nowrap;
   overflow: hidden;
@@ -1233,7 +1233,7 @@ button.sb-seg:hover {
 }
 .tb-kbd {
   flex: none;
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
 }
 
@@ -1388,7 +1388,7 @@ body.has-title-bar .root {
 }
 .pair-fp-t {
   color: var(--cyan2);
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
 }
 .pair-note {
   color: var(--muted);
@@ -1473,13 +1473,13 @@ body.has-title-bar .root {
   background: var(--k);
 }
 .toast-hud-tag {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   letter-spacing: 1.2px;
   font-weight: 600;
   color: var(--k);
 }
 .toast-hud-meta {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
   min-width: 0;
   overflow: hidden;
@@ -1494,13 +1494,13 @@ body.has-title-bar .root {
   padding: 9px 12px 12px;
 }
 .toast-hud-body .toast-detail {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--muted);
 }
 .toast-hud-act {
   display: block;
   margin-top: 8px;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   letter-spacing: 1px;
   color: var(--k);
 }

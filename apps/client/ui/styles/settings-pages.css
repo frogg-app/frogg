@@ -55,7 +55,7 @@
   margin-bottom: 12px;
 }
 .set-eyebrow {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   letter-spacing: var(--label-tracking);
   color: var(--muted);
   font-weight: 600;
@@ -359,7 +359,7 @@
   font-weight: 600;
 }
 .cl-badge {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   padding: 1px 7px;
   border: var(--bw) solid var(--cyan2);
   color: var(--cyan2);
@@ -473,7 +473,7 @@
   white-space: nowrap;
 }
 .set-host-st {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
 }
 .set-host-st.st-online {
@@ -516,7 +516,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--muted);
   background: var(--wash2);
 }
@@ -626,7 +626,7 @@
 }
 .mk-tabs .choice {
   padding: 3px 8px;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
 }
 .mk-tile {
   display: inline-grid;
@@ -637,7 +637,7 @@
   background: var(--wash);
   border-radius: var(--r-row);
   color: var(--ink, inherit);
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   font-weight: 600;
 }
 .mk-bar {

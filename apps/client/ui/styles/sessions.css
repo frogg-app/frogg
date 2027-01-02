@@ -280,7 +280,7 @@
   gap: 2px;
 }
 .sgroup-hint {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
   white-space: nowrap;
   overflow: hidden;
@@ -346,7 +346,7 @@
 }
 .srow2-time {
   flex: none;
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
   line-height: 19px;
 }
@@ -370,7 +370,7 @@
   max-width: 100%;
 }
 .srow2-host {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
   min-width: 0;
   white-space: nowrap;
@@ -378,7 +378,7 @@
   text-overflow: ellipsis;
 }
 .srow2-branch {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
   min-width: 0;
   white-space: nowrap;
@@ -442,7 +442,7 @@
   font-size: calc(12.5px * var(--text-scale));
 }
 .approve-k {
-  font-size: calc(9.5px * var(--text-scale));
+  font-size: max(10.5px, calc(9.5px * var(--text-scale)));
   padding: 0 3px;
   border: var(--bw) solid color-mix(in srgb, var(--on-accent) 35%, transparent);
 }
@@ -450,7 +450,7 @@
   --hue: var(--muted);
   display: inline-block;
   padding: 1px 6px;
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--hue);
   background: color-mix(in srgb, var(--hue) 15%, transparent);
   white-space: nowrap;
@@ -563,7 +563,7 @@
 .pop-head {
   display: block;
   padding: 8px 12px 4px;
-  font-size: calc(9.5px * var(--text-scale));
+  font-size: max(10.5px, calc(9.5px * var(--text-scale)));
 }
 .pop-sep {
   height: 1px;
@@ -664,7 +664,7 @@
   font-size: calc(14px * var(--text-scale));
 }
 .sheet-err {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--coral);
   white-space: pre-wrap;
 }
@@ -913,7 +913,7 @@
 .inbox-summary {
   display: block;
   margin: 4px 0 0 17px;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
@@ -932,7 +932,7 @@
   text-overflow: ellipsis;
 }
 .forgotten-line {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
 }
 .forgotten-reason {
@@ -947,7 +947,7 @@
 .inbox-foot {
   flex: none;
   padding: 12px;
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
   border-top: var(--bw) solid var(--line);
 }
@@ -1087,7 +1087,7 @@
   flex-direction: column;
 }
 .ns-kbd {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
 }
 .ns-heading {
@@ -1105,7 +1105,7 @@
 .ns-foot-text {
   flex: 1;
   min-width: 0;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
   white-space: nowrap;
   overflow: hidden;
@@ -1489,7 +1489,7 @@
   gap: 8px;
 }
 .ns-hint {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
 }
 .ns-term-name {
@@ -1534,7 +1534,7 @@
 .proj-av.sm {
   width: 14px;
   height: 14px;
-  font-size: calc(9px * var(--text-scale));
+  font-size: max(10.5px, calc(9px * var(--text-scale)));
 }
 .proj-name {
   flex: 1;
@@ -1553,7 +1553,7 @@
   flex-shrink: 1;
 }
 .proj-host-t {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
   white-space: nowrap;
   overflow: hidden;
@@ -1567,7 +1567,7 @@
   flex-shrink: 1;
 }
 .srow2-diff {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   flex: none;
 }
 .srow2-diff .add {
@@ -1628,7 +1628,7 @@
   align-items: center;
   gap: 5px;
   min-width: 0;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
 }
 .arow-host {
   color: var(--hc, var(--muted));
@@ -1649,7 +1649,7 @@
 }
 .arow-proj {
   color: var(--faint);
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
 }
 .host-head .host-ico {
   display: inline-flex;
@@ -1808,7 +1808,7 @@ button.phome-card:hover {
 /* Projects tool: a card per project, Rail.tsx's chamfers, motion and quiet type. */
 .pj-count {
   margin-left: 6px;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
 }
 .pj-bar {
   display: flex;
@@ -1909,14 +1909,14 @@ button.phome-card:hover {
   text-overflow: ellipsis;
 }
 .pj-path {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .pj-state {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   padding: 2px 8px;
   white-space: nowrap;
 }
@@ -1973,6 +1973,8 @@ button.phome-card:hover {
   flex: 1;
 }
 .pj-q {
+  min-width: 24px;
+  min-height: 24px;
   color: var(--faint);
 }
 .pj-q:hover {
@@ -2104,6 +2106,6 @@ button.phome-card:hover {
   border-radius: var(--r-chip);
   background: var(--amber);
   color: var(--on-warn);
-  font-size: calc(10px * var(--text-scale));
+  font-size: max(10.5px, calc(10px * var(--text-scale)));
   line-height: 16px;
 }
