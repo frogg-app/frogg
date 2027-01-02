@@ -27,7 +27,7 @@ mod quote_editor;
 mod relay;
 pub(crate) mod reveal;
 mod scroll_lock;
-mod sender;
+pub(crate) mod sender;
 pub mod session_menu;
 pub mod session_state;
 pub(crate) mod subwork;

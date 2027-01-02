@@ -33,6 +33,7 @@ import {
   type Computer,
 } from "./view.ts";
 import { History } from "./history.ts";
+import { JobLog } from "./jobs.ts";
 import { Offer } from "./worker-app.ts";
 
 /** Those in the worker's runtime folder; see .github/actions/package-worker/package.sh. */
@@ -125,6 +126,7 @@ export default async function activate(ctx: PluginContext): Promise<void> {
   });
   if (!unsupported) offer.feed.watch();
   const history = await History.open(ctx.plugin.dataDir);
+  const jobs = await JobLog.open(ctx.plugin.dataDir);
 
   function updateCi(now: Ci): void {
     const known = new Set(ci.providers.map((p) => p.id));
@@ -185,9 +187,10 @@ export default async function activate(ctx: PluginContext): Promise<void> {
   const restart = async () => {
     hub?.stop();
     hub = null;
+    jobs.interrupt();
     if (ctx.signal.aborted || unsupported) return;
     const [p, c] = [await port("port", 6970), await port("clientPort", 6971)];
-    hub = new Hub({
+    const mine: Hub = new Hub({
       program,
       env: {
         FROGG_WORKERS_DIR: ctx.plugin.dataDir,
@@ -204,6 +207,15 @@ export default async function activate(ctx: PluginContext): Promise<void> {
       },
       onComputers,
       onCi: updateCi,
+      onJob: (id, part) => {
+        // One that an earlier hub still had to say is not this one's.
+        if (hub !== mine) return;
+        jobs.note(id, part);
+        if (Date.now() - drawn < WATCHED_MS) refreshSoon();
+      },
+      onEnd: () => {
+        if (hub === mine) jobs.interrupt();
+      },
       onJoined: (name) => {
         pairing = null;
         ctx.ui.notify(`${name || "A computer"} is paired as a worker.`);
@@ -216,7 +228,8 @@ export default async function activate(ctx: PluginContext): Promise<void> {
         refreshSoon();
       },
     });
-    hub.start();
+    hub = mine;
+    mine.start();
   };
   // One at a time: each waits for the one before.
   const start = () => (starting = starting.then(restart));
@@ -333,6 +346,7 @@ export default async function activate(ctx: PluginContext): Promise<void> {
     toolbox.stop();
     offer.stop();
     void history.stop();
+    void jobs.stop();
     hub?.stop();
   });
 
@@ -350,6 +364,8 @@ export default async function activate(ctx: PluginContext): Promise<void> {
     "workers.reject": "reject",
     "workers.remove": "remove",
     "workers.update": "update",
+    "workers.sandbox-on": "sandbox-on",
+    "workers.sandbox-off": "sandbox-off",
     "ci.allow": "provider-allow",
     "ci.block": "provider-block",
     "ci.remove": "provider-remove",
@@ -359,6 +375,13 @@ export default async function activate(ctx: PluginContext): Promise<void> {
     ctx.rpc.handle(method, (params, context: PluginRpcContext) =>
       decide(cmd, (params as { code?: unknown } | null)?.code, context),
     );
+  ctx.rpc.handle("workers.settings", async (params, context: PluginRpcContext) => {
+    person(context);
+    const { code, values } = (params as { code?: unknown; values?: unknown } | null) ?? {};
+    if (!hub) throw new Error("Frogg Workers isn't running on this host.");
+    await hub.send("settings", String(code ?? ""), values ?? {});
+    return { ok: true };
+  });
   const offered = (params: unknown): string => {
     const repo = (params as { repo?: unknown } | null)?.repo;
     const known = offers?.found.find((r) => r === repo);
@@ -434,7 +457,12 @@ export default async function activate(ctx: PluginContext): Promise<void> {
       kind: "list",
       items: [
         ...(agentNote ? [{ id: "agents", title: "Agents' browsers", subtitle: agentNote }] : []),
-        ...panelItems(computers, offer.version ?? undefined, (code) => history.of(code)),
+        ...panelItems(
+          computers,
+          offer.version ?? undefined,
+          (code) => history.of(code),
+          (code) => jobs.of(code),
+        ),
       ],
       emptyText: problem ? `Not running: ${problem}` : "No workers yet. See Install.",
     };

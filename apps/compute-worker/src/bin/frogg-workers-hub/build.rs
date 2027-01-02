@@ -64,6 +64,13 @@ pub fn is_build(s: &TcpStream) -> bool {
     build
 }
 
+/// The code in a message that says how the command ended. Each message comes in a frame of its own; if
+/// one ever doesn't, only the list of jobs lacks it.
+pub fn exit_code(frame: &[u8]) -> Option<i32> {
+    let code = frame.strip_prefix(&[Msg::Exit as u8, 4, 0, 0, 0])?;
+    Some(i32::from_le_bytes(code.try_into().ok()?))
+}
+
 fn request(s: &mut TcpStream) -> io::Result<Request> {
     let mut head = [0; HELLO.len() + 4];
     s.read_exact(&mut head)?;
@@ -81,6 +88,7 @@ impl Hub {
         let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
         let Ok(r) = request(&mut s) else { return };
         let _ = s.set_read_timeout(None);
+        let (from, to) = (s.peer_addr().ok(), s.local_addr().map_or(0, |a| a.port()));
         let client = Client {
             id: self.next.fetch_add(1, Ordering::SeqCst),
             socket: Drain::new(s, UNREAD),
@@ -98,6 +106,8 @@ impl Hub {
         }
         self.report();
         let id = client.id;
+        self.job_starts(id, "build", json!({}));
+        self.job_origin(id, from, to);
         let mut ok = writer
             .send(&Frame::new(Kind::Build, id, header.encode()))
             .is_ok();
@@ -112,6 +122,7 @@ impl Hub {
         for p in self.peers.lock().unwrap().values_mut() {
             p.build.take_if(|b| b.id == id);
         }
+        self.job_ends(id, Some(false), "cancelled");
         self.report();
     }
 
@@ -122,7 +133,7 @@ impl Hub {
             let mut all = self.peers.lock().unwrap();
             let mut fit: Vec<_> = all
                 .values_mut()
-                .filter(|p| p.builds && (r.os.is_empty() || r.os == p.info.os))
+                .filter(|p| p.takes_builds() && (r.os.is_empty() || r.os == p.info.os))
                 .collect();
             if fit.is_empty() {
                 return Err("no computer takes builds right now");

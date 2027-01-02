@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::util::Ask;
 use super::worker_install::{pairing_link, InstallWorker};
-use crate::components::{Button, ButtonKind, Ico, Icon, Select, SelectOption, TextInput};
+use crate::components::{Button, ButtonKind, Ico, Icon, Select, SelectOption, Sheet, TextInput};
 use crate::i18n::t;
 use crate::state::{self};
 
@@ -414,6 +414,8 @@ fn PluginPanel(
     load();
     // Kept here, so an item stays picked when the list is drawn again.
     let picked = RwSignal::new(None::<String>);
+    // The item whose dialog is open. Also here, so it stays while the list is drawn again.
+    let opened = RwSignal::new(None::<String>);
     // `ctx.ui.refreshPanel` arrives as a change to the plugin's contributions. A form is left alone:
     // reloading would drop what is being typed.
     if let Some(c) = state::get().conn.client() {
@@ -484,7 +486,7 @@ fn PluginPanel(
                         } else {
                             items
                                 .into_iter()
-                                .map(|item| view! { <PanelItem plugin_id=ids.get_value().0 item=item meters reload=Callback::new(move |_| load()) /> })
+                                .map(|item| view! { <PanelItem plugin_id=ids.get_value().0 item=item meters opened reload=Callback::new(move |_| load()) /> })
                                 .collect_view()
                                 .into_any()
                         }
@@ -510,6 +512,7 @@ fn PluginPanel(
                     }
                 })
             }}
+            <ItemDialog plugin_id=ids.get_value().0 content meters opened reload=Callback::new(move |_| load()) />
         </section>
     }
 }
@@ -529,6 +532,8 @@ struct Meter {
     tone: &'static str,
     /// Over time, oldest first. With these it is a line on a row of its own, not a bar.
     values: Vec<f64>,
+    /// When the first value begins and how long each lasts, in ms.
+    times: Option<(f64, f64)>,
 }
 
 /// The most points a line can have.
@@ -547,6 +552,11 @@ fn line(values: &[f64]) -> String {
         .map(at)
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// The value nearest to `at`, a part of the line's width from 0 to 1.
+fn nearest(at: f64, len: usize) -> usize {
+    (at.clamp(0.0, 1.0) * len.saturating_sub(1) as f64).round() as usize
 }
 
 /// Takes the bars out of a list, by item, so they can move without drawing the list again.
@@ -585,6 +595,9 @@ fn take_meters(v: &mut Value) -> HashMap<String, Vec<Meter>> {
                     _ => "info",
                 },
                 values,
+                times: m["start"]
+                    .as_f64()
+                    .zip(m["step"].as_f64().filter(|s| *s > 0.0)),
             })
         };
         out.insert(s(item, "id"), all.iter().filter_map(read).take(6).collect());
@@ -611,10 +624,50 @@ fn ItemMeters(
         let m = Memo::new(move |_| mine.with(|a| a.iter().find(|m| m.label == label).cloned()));
         let get = move |f: fn(Meter) -> String| move || m.get().map(f).unwrap_or_default();
         if m.with_untracked(|m| m.as_ref().is_some_and(|m| m.values.len() > 1)) {
+            // The part of the width that is pointed at, so it stays put when the values move on.
+            let at = RwSignal::new(None::<f64>);
+            let point = move |ev: web_sys::PointerEvent| {
+                let Some(el) = ev
+                    .current_target()
+                    .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok())
+                else {
+                    return;
+                };
+                let r = el.get_bounding_client_rect();
+                if r.width() > 0.0 {
+                    at.set(Some((ev.client_x() as f64 - r.left()) / r.width()));
+                }
+            };
+            let picked = Memo::new(move |_| {
+                let (at, m) = (at.get()?, m.get()?);
+                let i = nearest(at, m.values.len());
+                let v = *m.values.get(i)?;
+                let text = match m.times {
+                    Some((start, step)) => {
+                        let from = start + i as f64 * step;
+                        let when = crate::views::chat::sender::span_text(from, from + step);
+                        format!("{when} · {v}")
+                    }
+                    None => v.to_string(),
+                };
+                let top = m.values.iter().copied().fold(1.0, f64::max);
+                let x = 100.0 * i as f64 / (m.values.len().max(2) - 1) as f64;
+                Some((x, 100.0 - 100.0 * v / top, text))
+            });
             return view! {
-                <div class="pn-meter pn-meter-wide" data-tone=move || m.get().map(|m| m.tone) title=move || m.get().and_then(|m| m.detail)>
-                    <span class="pn-meter-label">{name.clone()}</span>
-                    <span class="pn-meter-text t-mono">{get(|m| m.text)}</span>
+                <div
+                    class="pn-meter pn-meter-wide"
+                    data-tone=move || m.get().map(|m| m.tone)
+                    on:pointerdown=point
+                    on:pointermove=point
+                    on:pointerleave=move |_| at.set(None)
+                    on:pointercancel=move |_| at.set(None)
+                >
+                    <span class="pn-meter-label" title=move || m.get().and_then(|m| m.detail)>{name.clone()}</span>
+                    <span class="pn-meter-text t-mono">
+                        {move || picked.get().map_or_else(get(|m| m.text), |p| p.2)}
+                    </span>
+                    <div class="pn-meter-plot">
                     <svg
                         class="pn-meter-line"
                         role="img"
@@ -625,6 +678,11 @@ fn ItemMeters(
                         <polygon points=get(|m| format!("0,100 {} 100,100", line(&m.values))) />
                         <polyline points=get(|m| line(&m.values)) />
                     </svg>
+                    {move || picked.get().map(|(x, y, _)| view! {
+                        <i class="pn-meter-guide" style:left=format!("{x}%")></i>
+                        <i class="pn-meter-dot" style:left=format!("{x}%") style:top=format!("{y}%")></i>
+                    })}
+                    </div>
                 </div>
             }
             .into_any();
@@ -742,18 +800,189 @@ fn PanelItem(
     plugin_id: String,
     item: Value,
     meters: RwSignal<HashMap<String, Vec<Meter>>>,
+    opened: RwSignal<Option<String>>,
     reload: Callback<()>,
 ) -> impl IntoView {
     let id = StoredValue::new(s(&item, "id"));
     let error = RwSignal::new(None::<String>);
+    let opens = item["dialog"].is_object();
+    // Anywhere on the row but its buttons. The title is a button too, for the keyboard.
+    let open = move |ev: web_sys::MouseEvent| {
+        let on_button = ev
+            .target()
+            .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok())
+            .and_then(|t| t.closest("button").ok().flatten())
+            .is_some_and(|b| !b.class_list().contains("pn-plugin-item-open"));
+        if opens && !on_button {
+            opened.set(Some(id.get_value()));
+        }
+    };
     view! {
-        <div class="pn-plugin-item">
-            <ItemText item=item.clone() />
+        <div class="pn-plugin-item" class:opens=opens on:click=open>
+            {if opens {
+                view! {
+                    <button type="button" class="pn-plugin-item-open" aria-haspopup="dialog">
+                        <ItemText item=item.clone() />
+                    </button>
+                }.into_any()
+            } else {
+                view! { <ItemText item=item.clone() /> }.into_any()
+            }}
             <ItemBadge item=item.clone() />
             <ItemButtons plugin_id item reload error />
             <ItemMeters id all=meters />
             {move || error.get().map(|e| view! { <span class="pn-error-inline t-mono">{e}</span> })}
         </div>
+    }
+}
+
+/// What a click on an item with a `dialog` opens: its bars, more about it, its settings and buttons.
+#[component]
+fn ItemDialog(
+    plugin_id: String,
+    content: RwSignal<Option<Value>>,
+    meters: RwSignal<HashMap<String, Vec<Meter>>>,
+    opened: RwSignal<Option<String>>,
+    reload: Callback<()>,
+) -> impl IntoView {
+    let plugin = StoredValue::new(plugin_id);
+    let found = Memo::new(move |_| {
+        let id = opened.get()?;
+        content.with(|c| {
+            let items = c.as_ref()?["items"].as_array()?;
+            let item = items.iter().find(|i| s(i, "id") == id)?;
+            item["dialog"].is_object().then(|| item.clone())
+        })
+    });
+    // The last one stays while the dialog closes.
+    let item = Memo::new(move |last: Option<&Value>| {
+        found.get().or_else(|| last.cloned()).unwrap_or(Value::Null)
+    });
+    let open = Memo::new(move |_| found.with(Option::is_some));
+    let close = Callback::new(move |()| opened.set(None));
+    let error = RwSignal::new(None::<String>);
+    Effect::new(move |_| {
+        opened.track();
+        error.set(None);
+    });
+    let id = Memo::new(move |_| item.with(|i| s(i, "id")));
+    let text = Memo::new(move |_| item.with(|i| s(&i["dialog"], "markdown")));
+    // Not its values: after saving, the form stays and says so.
+    let fields = Memo::new(move |_| {
+        let of = item.with(|i| i["dialog"]["fields"].as_array().cloned());
+        (id.get(), of.unwrap_or_default())
+    });
+    let rows = Memo::new(move |_| item.with(|i| i["dialog"]["rows"].as_array().cloned()));
+    let about_rows = Memo::new(move |_| {
+        item.with(|i| (s(&i["dialog"], "rowsTitle"), s(&i["dialog"], "rowsEmpty")))
+    });
+    // Each by all it shows, so the others stay, with a button waiting for its second press.
+    let each = move || rows.get().unwrap_or_default();
+    let buttons = Memo::new(move |_| {
+        item.with(|i| {
+            let of = |v: &Value| v["actions"].as_array().cloned().unwrap_or_default();
+            let all = [of(&i["dialog"]), of(i)].concat();
+            serde_json::json!({ "actions": all, "action": i["action"], "url": i["url"] })
+        })
+    });
+    let form = move || {
+        let (_, fields) = fields.get();
+        if fields.is_empty() {
+            return None;
+        }
+        let d = item.with_untracked(|i| i["dialog"].clone());
+        let label = d["submitLabel"].as_str().unwrap_or("Save").to_owned();
+        let initial = d["values"].clone();
+        let submit = Callback::new(move |values: Value| {
+            let mut params = d["params"].as_object().cloned().unwrap_or_default();
+            params.insert("values".into(), values);
+            let method = s(&d, "method");
+            Box::pin(async move {
+                plugin_rpc(plugin.get_value(), method, Some(Value::Object(params))).await?;
+                reload.run(());
+                Ok(())
+            }) as SubmitFuture
+        });
+        Some(view! { <PluginForm fields initial label submit /> })
+    };
+    view! {
+        <Sheet open=open on_close=close width=560.0>
+            <div class="pl-item-dialog">
+                <div class="pl-item-dialog-head">
+                    <span class="t-display sheet-title pn-grow">{move || item.with(|i| s(i, "title"))}</span>
+                    {move || view! { <ItemBadge item=item.get() /> }}
+                    <button class="icon-btn" aria-label="Close" on:click=move |_| close.run(())>
+                        <Icon ico=Ico::X size=16.0 />
+                    </button>
+                </div>
+                {move || view! { <ItemMeters id=StoredValue::new(id.get()) all=meters /> }}
+                <Show when=move || rows.with(Option::is_some)>
+                    <section class="pl-dialog-rows">
+                        <span class="pl-panel-title">{move || about_rows.get().0}</span>
+                        <Show
+                            when=move || rows.with(|r| r.as_ref().is_some_and(|r| !r.is_empty()))
+                            fallback=move || view! { <span class="faint pn-small">{about_rows.get().1}</span> }
+                        >
+                            <div class="pl-dialog-list">
+                                <For each=each key=|r| r.to_string() let:row>
+                                    <DialogRow plugin_id=plugin.get_value() row reload error />
+                                </For>
+                            </div>
+                        </Show>
+                    </section>
+                </Show>
+                {move || (!text.with(String::is_empty)).then(|| view! {
+                    <div class="pl-dialog-about">
+                        <frogg_render::Markdown
+                            text=text.get()
+                            on_link=Callback::new(|u: String| crate::native::open_external(&u))
+                        />
+                    </div>
+                })}
+                {form}
+                <div class="pl-split-actions">
+                    {move || view! { <ItemButtons plugin_id=plugin.get_value() item=buttons.get() reload error /> }}
+                </div>
+                {move || error.get().map(|e| view! { <span class="pn-error-inline t-mono">{e}</span> })}
+            </div>
+        </Sheet>
+    }
+}
+
+/// A job or the like in a dialog: what, when, for how long and how it went.
+#[component]
+fn DialogRow(
+    plugin_id: String,
+    row: Value,
+    reload: Callback<()>,
+    error: RwSignal<Option<String>>,
+) -> impl IntoView {
+    let when = row["start"].as_f64().map(|start| {
+        let at = crate::views::chat::sender::moment_text(start);
+        match row["end"].as_f64() {
+            Some(end) => format!("{at} · {}", took(end - start)),
+            None => at,
+        }
+    });
+    view! {
+        <div class="pl-dialog-row">
+            <ItemText item=row.clone() />
+            {when.map(|w| view! { <span class="t-mono pn-small faint pl-dialog-when">{w}</span> })}
+            <ItemBadge item=row.clone() />
+            <ItemButtons plugin_id item=row reload error />
+        </div>
+    }
+}
+
+/// "4 s", "3 min 20 s" or "1 h 5 min".
+fn took(ms: f64) -> String {
+    let s = (ms / 1000.0).round().max(0.0) as u64;
+    match (s / 3600, s / 60 % 60, s % 60) {
+        (0, 0, s) => format!("{s} s"),
+        (0, m, 0) => format!("{m} min"),
+        (0, m, s) => format!("{m} min {s} s"),
+        (h, 0, _) => format!("{h} h"),
+        (h, m, _) => format!("{h} h {m} min"),
     }
 }
 
@@ -1350,11 +1579,25 @@ mod tests {
         let all = take_meters(&mut v);
         assert_eq!(all["a"].len(), 1);
         assert_eq!(all["a"][0].values, [0.0, 4.0, 0.0, 0.0]);
+        assert_eq!(all["a"][0].times, None);
+        let mut v = json!({"items": [{"id": "a", "meters": [
+            {"label": "Jobs", "values": [0, 4], "start": 1000, "step": 500}]}]});
+        assert_eq!(take_meters(&mut v)["a"][0].times, Some((1000.0, 500.0)));
+        assert_eq!(
+            [-1.0, 0.24, 0.26, 2.0].map(|at| nearest(at, 3)),
+            [0, 0, 1, 2]
+        );
         assert_eq!(
             line(&[0.0, 4.0, 2.0]),
             "0.00,100.00 50.00,0.00 100.00,50.00"
         );
         assert_eq!(line(&[0.0, 0.0]), "0.00,100.00 100.00,100.00");
+    }
+
+    #[test]
+    fn durations_in_words() {
+        let all = [4_400.0, 120_000.0, 200_000.0, 3_900_000.0, -1.0].map(took);
+        assert_eq!(all, ["4 s", "2 min", "3 min 20 s", "1 h 5 min", "0 s"]);
     }
 
     #[test]

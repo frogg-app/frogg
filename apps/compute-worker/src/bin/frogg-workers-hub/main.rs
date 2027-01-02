@@ -7,6 +7,7 @@ mod crates;
 mod download;
 mod egress;
 mod jobs;
+mod origin;
 mod providers;
 mod run;
 mod sources;
@@ -15,13 +16,14 @@ mod toolchain;
 mod tools;
 
 use compute_worker::{
-    frame::{Frame, Kind, BUILDS, BUILDS_AND_CI, CI, MAX_DATA, UPDATE, USAGE},
+    frame::{Frame, Kind, BUILDS, BUILDS_AND_CI, CI, MAX_DATA, SANDBOX, UPDATE, USAGE},
     keys,
     link::{Link, Writer},
     outbox::Drain,
     pairing, playwright,
     usage::Usage,
 };
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -34,7 +36,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use store::{Info, Store};
+use store::{Info, Prefs, Store};
 
 const MAX_CONNECTIONS: usize = 32;
 /// What a browser client or build may leave unread. Past it, only that one is cut off.
@@ -60,6 +62,8 @@ fn print(line: String) {
 struct Peer {
     conn: u32,
     info: Info,
+    /// What this host gives it, of what it takes.
+    prefs: Prefs,
     /// Older than [`MIN_WORKER`]: listed, with what it needs, and given no work.
     old: bool,
     writer: Writer,
@@ -74,6 +78,9 @@ struct Peer {
     /// It can be asked to update, and how that went, in its words.
     knows_update: bool,
     update: Option<String>,
+    /// It can run without a sandbox, and its owner lets Frogg turn it off.
+    knows_sandbox: bool,
+    may_go_bare: bool,
     streams: HashMap<u32, Drain>,
     /// Playwright versions whose browsers it has, such as `1.66`.
     playwright: Vec<String>,
@@ -103,13 +110,29 @@ impl Peer {
         }
     }
 
+    /// Browsers it accepts now and this host gives it.
+    fn takes_browsers(&self) -> usize {
+        match self.prefs.browsers && !self.prefs.paused {
+            true => self.slots,
+            false => 0,
+        }
+    }
+
+    fn takes_builds(&self) -> bool {
+        self.builds && self.prefs.builds && !self.prefs.paused
+    }
+
+    fn takes_ci(&self) -> bool {
+        self.ci && self.prefs.ci && !self.prefs.paused
+    }
+
     /// Whether it can take a CI job now. One needs the computer's sandbox to itself.
     fn ci_state(&self) -> &'static str {
         if self.run.is_some() || self.build.is_some() || !self.streams.is_empty() {
             "busy"
-        } else if self.ci {
+        } else if self.takes_ci() {
             "free"
-        } else if self.slots == 0 {
+        } else if self.slots == 0 || self.prefs.paused {
             "paused"
         } else {
             "off"
@@ -275,6 +298,9 @@ impl Hub {
                     Ok(())
                 }
                 Some("update") => self.update(code),
+                Some("sandbox-on") => self.ask_sandbox(code, true),
+                Some("sandbox-off") => self.ask_sandbox(code, false),
+                Some("settings") => self.set_prefs(code, &v["value"]),
                 Some("remove") => {
                     let done = self.store.remove(code);
                     // Still connected: it would ask to join again at once.
@@ -342,7 +368,8 @@ impl Hub {
     fn report(&self) {
         let mut all: BTreeMap<String, Value> = BTreeMap::new();
         let row = |code: &str, i: &Info, state: &str| {
-            json!({ "code": code, "name": i.name, "os": i.os, "version": i.version, "state": state,
+            let prefs = self.store.prefs(code);
+            json!({ "code": code, "name": prefs.name(i), "pcName": i.name, "settings": prefs, "os": i.os, "version": i.version, "state": state,
                     "connected": false, "slots": 0, "jobs": 0, "why": "", "builds": false, "building": false,
                     "ci": false, "ciJob": null, "unsandboxed": i.unsandboxed })
         };
@@ -362,12 +389,13 @@ impl Hub {
             };
             let mut v = row(code, &p.info, state);
             v["connected"] = true.into();
-            v["slots"] = p.slots.into();
+            v["slots"] = p.takes_browsers().into();
+            v["offers"] = json!({ "slots": p.slots, "builds": p.builds, "ci": p.ci });
             v["jobs"] = p.streams.len().into();
             v["why"] = p.why.clone().into();
-            v["builds"] = p.builds.into();
+            v["builds"] = p.takes_builds().into();
             v["building"] = p.build.is_some().into();
-            v["ci"] = p.ci.into();
+            v["ci"] = p.takes_ci().into();
             v["ciJob"] = p.run.is_some().into();
             v["load"] = p
                 .load
@@ -377,6 +405,7 @@ impl Hub {
             v["usage"] = json!(p.usage);
             v["canUpdate"] = p.knows_update.into();
             v["update"] = json!(p.update);
+            v["sandbox"] = json!({ "known": p.knows_sandbox, "mayTurnOff": p.may_go_bare });
             all.insert(code.clone(), v);
         }
         let list = Value::from_iter(all.into_values());
@@ -425,6 +454,7 @@ impl Hub {
             let peer = Peer {
                 conn,
                 info,
+                prefs: self.store.prefs(&code),
                 old,
                 writer,
                 slots: 0,
@@ -433,6 +463,8 @@ impl Hub {
                 knows_usage: store::knows(&data, USAGE),
                 knows_update: store::knows(&data, UPDATE),
                 update: None,
+                knows_sandbox: store::knows(&data, SANDBOX),
+                may_go_bare: false,
                 usage: None,
                 streams: HashMap::new(),
                 playwright: store::playwright(&data),
@@ -445,7 +477,7 @@ impl Hub {
             };
             if let Some(mut old) = all.insert(code.clone(), peer) {
                 old.writer.close();
-                old.drop_streams("that computer connected again");
+                self.stop_all(&mut old, "that computer connected again");
             }
         }
         self.report();
@@ -459,7 +491,7 @@ impl Hub {
             if let Some(r) = p.run.take() {
                 r.end(jobs::Why::Lost);
             }
-            p.drop_streams("that computer disconnected");
+            self.stop_all(&mut p, "that computer disconnected");
         }
         drop(all);
         self.report();
@@ -478,10 +510,14 @@ impl Hub {
                 let p = all.get(code);
                 let ci = p.is_some_and(|p| p.knows_ci);
                 let usage = p.is_some_and(|p| p.knows_usage);
+                let sandbox = p.is_some_and(|p| p.knows_sandbox);
                 drop(all);
                 let mut knows = if ci { BUILDS_AND_CI } else { BUILDS }.to_vec();
                 if usage {
                     knows.extend_from_slice(format!(",{USAGE}").as_bytes());
+                }
+                if sandbox {
+                    knows.extend_from_slice(format!(",{SANDBOX}").as_bytes());
                 }
                 if writer.send(&Frame::new(Kind::Approved, 0, knows)).is_err() {
                     return;
@@ -504,7 +540,10 @@ impl Hub {
     fn read(&self, code: &str, conn: u32, link: &mut Link) -> io::Result<()> {
         loop {
             let f = link.reader.recv()?;
-            let gated = matches!(f.kind, Kind::State | Kind::Builds | Kind::Ci | Kind::Usage);
+            let gated = matches!(
+                f.kind,
+                Kind::State | Kind::Builds | Kind::Ci | Kind::Usage | Kind::Sandbox
+            );
             let approved = !gated || self.store.approved().contains_key(code);
             let mut all = self.peers.lock().unwrap();
             let Some(p) = all.get_mut(code).filter(|p| p.conn == conn) else {
@@ -544,6 +583,9 @@ impl Hub {
                 Kind::Data if p.build.as_ref().is_some_and(|b| b.id == f.stream) => {
                     let b = p.build.clone().unwrap();
                     drop(all);
+                    if let Some(code) = build::exit_code(&f.data) {
+                        self.job_ends(b.id, Some(code == 0), &format!("exit code {code}"));
+                    }
                     b.pass(&f.data);
                 }
                 Kind::Data => {
@@ -562,6 +604,11 @@ impl Hub {
                     drop(all);
                     self.report();
                 }
+                Kind::Sandbox if approved => {
+                    p.may_go_bare = f.data == [1];
+                    drop(all);
+                    self.report();
+                }
                 Kind::Usage if approved => {
                     p.usage = Usage::read(&f.data);
                     drop(all);
@@ -570,6 +617,9 @@ impl Hub {
                 Kind::Close => {
                     self.log(code, &f.data);
                     if let Some(s) = p.streams.remove(&f.stream) {
+                        let why = store::plain(&String::from_utf8_lossy(&f.data));
+                        let ok = (!why.is_empty()).then_some(false);
+                        self.job_ends(f.stream, ok, &why);
                         s.finish();
                     } else if let Some(r) = p.run.take_if(|r| r.id == f.stream) {
                         drop(all);
@@ -577,13 +627,15 @@ impl Hub {
                         r.end(jobs::Why::Worker(why));
                     } else if let Some(b) = p.build.take_if(|b| b.id == f.stream) {
                         drop(all);
-                        b.end(&store::plain(&String::from_utf8_lossy(&f.data)));
+                        let why = store::plain(&String::from_utf8_lossy(&f.data));
+                        self.job_ends(b.id, Some(false), &why);
+                        b.end(&why);
                     }
                 }
                 Kind::Reset => {
                     self.log(code, &f.data);
                     p.project = None;
-                    p.drop_streams(&store::plain(&String::from_utf8_lossy(&f.data)));
+                    self.stop_all(p, &store::plain(&String::from_utf8_lossy(&f.data)));
                 }
                 _ => {}
             }
@@ -607,6 +659,41 @@ impl Hub {
         let writer = p.writer.clone();
         drop(all);
         writer.send(&Frame::new(Kind::Update, 0, []))
+    }
+
+    /// Has a worker turn its sandbox on or off. It checks for itself whether its owner allows that, and
+    /// connects again once it is done.
+    fn ask_sandbox(&self, code: &str, on: bool) -> io::Result<()> {
+        let approved = self.store.approved().contains_key(code);
+        let all = self.peers.lock().unwrap();
+        let p = all
+            .get(code)
+            .filter(|_| approved)
+            .ok_or_else(|| io::Error::other("That computer isn't connected."))?;
+        let why = if !p.knows_sandbox {
+            "That worker can't change its sandbox from here."
+        } else if !on && !p.may_go_bare {
+            "Its owner has to allow this first, in Frogg Worker on that PC."
+        } else {
+            let writer = p.writer.clone();
+            drop(all);
+            return writer.send(&Frame::new(Kind::Sandbox, 0, [on.into()]));
+        };
+        Err(io::Error::other(why))
+    }
+
+    /// What a person set for a worker. It counts for the next job.
+    fn set_prefs(&self, code: &str, value: &Value) -> io::Result<()> {
+        if !self.store.approved().contains_key(code) {
+            return Err(io::Error::other("That computer isn't a worker here."));
+        }
+        // Held throughout, so one that connects meanwhile doesn't keep the old ones.
+        let mut all = self.peers.lock().unwrap();
+        self.store.set_prefs(code, Prefs::deserialize(value)?)?;
+        if let Some(p) = all.get_mut(code) {
+            p.prefs = self.store.prefs(code);
+        }
+        Ok(())
     }
 
     /// Approves the worker that knows the code a person made. It connects as usual afterwards.
@@ -638,6 +725,68 @@ impl Hub {
         }
     }
 
+    /// What the plugin keeps of a worker's jobs. It puts together what comes for one `id`; once a job
+    /// has ended, nothing changes it.
+    fn job(&self, id: u32, what: Value) {
+        if self.json {
+            print(json!({ "event": "job", "id": id, "job": what }).to_string());
+        }
+    }
+
+    fn job_starts(&self, id: u32, kind: &str, what: Value) {
+        let has = |p: &Peer| {
+            p.streams.contains_key(&id)
+                || p.build.as_ref().is_some_and(|b| b.id == id)
+                || p.run.as_ref().is_some_and(|r| r.id == id)
+        };
+        let all = self.peers.lock().unwrap();
+        let Some(code) = all.iter().find(|(_, p)| has(p)).map(|(c, _)| c.clone()) else {
+            return;
+        };
+        drop(all);
+        let mut job = what;
+        job["worker"] = code.into();
+        job["kind"] = kind.into();
+        job["started"] = jobs::now().into();
+        self.job(id, job);
+    }
+
+    /// `ok` is `None` when nobody can tell, as for a browser.
+    fn job_ends(&self, id: u32, ok: Option<bool>, result: &str) {
+        self.job(
+            id,
+            json!({ "ended": jobs::now(), "ok": ok, "result": result }),
+        );
+    }
+
+    /// Looked up beside the job, which doesn't wait for it.
+    fn job_origin(&self, id: u32, from: Option<std::net::SocketAddr>, to: u16) {
+        if !self.json {
+            return;
+        }
+        let Some(from) = from else { return };
+        std::thread::spawn(move || {
+            if let Some(o) = origin::find(from.port(), to) {
+                let (title, source) = (store::plain(&o.title), store::plain(&o.source));
+                let job = json!({ "title": title, "source": source, "agent": o.agent });
+                print(json!({ "event": "job", "id": id, "job": job }).to_string());
+            }
+        });
+    }
+
+    /// Ends all a worker was doing. CI jobs say so themselves.
+    fn stop_all(&self, p: &mut Peer, why: &str) {
+        for id in p
+            .streams
+            .keys()
+            .copied()
+            .chain(p.build.iter().map(|b| b.id))
+        {
+            self.job_ends(id, Some(false), why);
+        }
+        p.drop_streams(why);
+    }
+
     fn client(&self, mut s: TcpStream) {
         let _ = s.set_nodelay(true);
         if build::is_build(&s) {
@@ -656,14 +805,14 @@ impl Hub {
             let mut all = self.peers.lock().unwrap();
             let free = all
                 .values_mut()
-                .filter(|p| p.run.is_none() && p.slots > p.streams.len());
+                .filter(|p| p.run.is_none() && p.takes_browsers() > p.streams.len());
             let fits = |p: &&mut Peer| {
                 let fits = asked.as_ref().is_none_or(|v| p.playwright.contains(v));
                 other_version |= !fits;
                 fits
             };
             free.filter(fits)
-                .max_by_key(|p| p.slots - p.streams.len())
+                .max_by_key(|p| p.takes_browsers() - p.streams.len())
                 .and_then(|p| {
                     p.streams
                         .insert(id, Drain::new(s.try_clone().ok()?, UNREAD));
@@ -683,6 +832,9 @@ impl Hub {
             return;
         };
         self.report();
+        self.job_starts(id, "browser", json!({}));
+        let port = s.local_addr().map_or(0, |a| a.port());
+        self.job_origin(id, s.peer_addr().ok(), port);
         let mut ok = writer.send(&Frame::new(Kind::Open, id, [])).is_ok();
         let mut b = vec![0; MAX_DATA];
         while ok {
@@ -697,6 +849,7 @@ impl Hub {
                 s.cut();
             }
         }
+        self.job_ends(id, None, "");
         self.report();
     }
 }
@@ -770,6 +923,7 @@ mod tests {
             (r#"{"version":"0.3.1"}"#, BUILDS),
             (r#"{"features":["ci"]}"#, BUILDS_AND_CI),
             (r#"{"features":["ci","usage"]}"#, b"builds,ci,usage"),
+            (r#"{"features":["ci","sandbox"]}"#, b"builds,ci,sandbox"),
         ] {
             let d = tempfile::tempdir().unwrap();
             let mut link = worker(&hub(d.path(), ""), d.path(), hello);
@@ -794,6 +948,69 @@ mod tests {
         let p = all.values().next().unwrap();
         assert_eq!(p.slots, 0);
         assert!(p.why.contains(MIN_WORKER));
+    }
+
+    #[test]
+    fn a_sandbox_goes_off_only_where_the_owner_allows_it() {
+        let d = tempfile::tempdir().unwrap();
+        let hub = hub(d.path(), "");
+        let mut link = worker(&hub, d.path(), r#"{"features":["sandbox"]}"#);
+        assert_eq!(link.reader.recv().unwrap().kind, Kind::Approved);
+        let code = hub.store.approved().into_keys().next().unwrap();
+        assert!(hub.ask_sandbox(&code, false).is_err());
+        hub.ask_sandbox(&code, true).unwrap();
+        let mut next = || loop {
+            let f = link.reader.recv().unwrap();
+            if f.kind == Kind::Sandbox {
+                return f.data;
+            }
+        };
+        assert_eq!(next(), [1]);
+        link.writer
+            .send(&Frame::new(Kind::Sandbox, 0, [1]))
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while hub.ask_sandbox(&code, false).is_err() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(next(), [0]);
+        hub.peers
+            .lock()
+            .unwrap()
+            .get_mut(&code)
+            .unwrap()
+            .knows_sandbox = false;
+        assert!(hub.ask_sandbox(&code, true).is_err());
+    }
+
+    #[test]
+    fn a_person_can_keep_jobs_from_a_worker() {
+        let d = tempfile::tempdir().unwrap();
+        let hub = hub(d.path(), "");
+        let mut link = worker(&hub, d.path(), r#"{"name":"PC"}"#);
+        assert_eq!(link.reader.recv().unwrap().kind, Kind::Approved);
+        let code = hub.store.approved().into_keys().next().unwrap();
+        let takes = |set: Value| {
+            hub.set_prefs(&code, &set).unwrap();
+            let mut all = hub.peers.lock().unwrap();
+            let p = all.get_mut(&code).unwrap();
+            (p.slots, p.builds, p.ci) = (2, true, true);
+            (p.takes_browsers(), p.takes_builds(), p.ci_state())
+        };
+        assert_eq!(takes(json!({})), (2, true, "free"));
+        assert_eq!(takes(json!({ "paused": true })), (0, false, "paused"));
+        let some = json!({ "name": "Den", "browsers": false, "ci": false });
+        assert_eq!(takes(some), (0, true, "off"));
+        hub.report();
+        let shown = hub.printed.lock().unwrap()[0].clone();
+        // `approve` in this test gives no name.
+        assert_eq!(
+            (&shown["name"], &shown["pcName"]),
+            (&json!("Den"), &json!("PC"))
+        );
+        assert_eq!(shown["offers"]["slots"], 2);
+        assert!(hub.set_prefs("aaaaa-bbbbb", &json!({})).is_err());
     }
 
     #[test]

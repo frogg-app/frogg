@@ -569,17 +569,52 @@ export const PluginNoticeSchema = z.object({
 });
 export type PluginNoticeEntry = z.infer<typeof PluginNoticeSchema>;
 
-/** A small labelled bar in a list item. */
+/** A small labelled bar in a list item, or with `values` a line over time. */
 export const PluginPanelMeterSchema = z.object({
   label: z.string().min(1).max(40),
-  /** How full it is, 0 to 100. */
-  percent: z.number(),
+  /** How full it is, 0 to 100. Only a line can leave it out. */
+  percent: z.number().optional(),
+  /** Two or more make a line, oldest first. */
+  values: z.array(z.number()).max(200).optional(),
+  /** When the first value begins and how long each lasts, in ms. Shown when pointing at the line. */
+  start: z.number().optional(),
+  step: z.number().positive().optional(),
   /** The value in words, such as "12 GB of 32 GB". The percentage when missing. */
   text: z.string().max(60).optional(),
   /** Shown on hover. */
   detail: z.string().max(200).optional(),
   /** Colour, as for a badge. */
   tone: z.string().optional(),
+});
+
+/** Something that took a while, such as a job. */
+export const PluginPanelRowSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  subtitle: z.string().optional(),
+  badge: z.string().optional(),
+  tone: z.string().optional(),
+  /** When it began and ended, in ms. Without an end it still runs. */
+  start: z.number().optional(),
+  end: z.number().optional(),
+  actions: z.array(PluginPanelButtonSchema).max(4).optional(),
+});
+
+/** More about a list item, and settings of it. */
+export const PluginPanelDialogSchema = z.object({
+  markdown: z.string().optional(),
+  /** A form. Saving it calls `method` with `params` and the `values`. */
+  fields: z.array(PluginSettingFieldSchema).optional(),
+  values: z.record(z.string(), PluginSettingValueSchema).optional(),
+  submitLabel: z.string().optional(),
+  method: z.string().optional(),
+  params: z.record(z.string(), z.unknown()).optional(),
+  /** Buttons only the dialog has, before those of the item. */
+  actions: z.array(PluginPanelButtonSchema).max(4).optional(),
+  /** A list of its own, such as jobs. */
+  rowsTitle: z.string().optional(),
+  rowsEmpty: z.string().optional(),
+  rows: z.array(PluginPanelRowSchema).max(200).optional(),
 });
 
 export const PluginPanelListItemSchema = z.object({
@@ -597,6 +632,8 @@ export const PluginPanelListItemSchema = z.object({
   detail: z.string().optional(),
   /** Bars below the item, such as a computer's CPU and memory. Older apps ignore them. */
   meters: z.array(PluginPanelMeterSchema).max(6).optional(),
+  /** Opens over the app when the item is clicked, with its bars and buttons. Older apps ignore it. */
+  dialog: PluginPanelDialogSchema.optional(),
 });
 
 export const PluginPanelContentSchema = z.discriminatedUnion("kind", [

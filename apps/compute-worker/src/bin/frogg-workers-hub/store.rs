@@ -75,8 +75,43 @@ pub fn playwright(hello: &[u8]) -> Vec<String> {
         .collect()
 }
 
+/// What a person set for a worker on this host. It only narrows what the worker's owner allows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    /// Shown instead of the name the computer gives itself, unless empty.
+    pub name: String,
+    /// It gets no new jobs. Those it runs go on.
+    pub paused: bool,
+    pub browsers: bool,
+    pub builds: bool,
+    pub ci: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            paused: false,
+            browsers: true,
+            builds: true,
+            ci: true,
+        }
+    }
+}
+
+impl Prefs {
+    pub fn name<'a>(&'a self, info: &'a Info) -> &'a str {
+        match self.name.is_empty() {
+            true => &info.name,
+            false => &self.name,
+        }
+    }
+}
+
 pub struct Store {
     pub dir: PathBuf,
+    prefs: Mutex<BTreeMap<String, Prefs>>,
     rejected: Mutex<BTreeMap<String, Info>>,
     write: Mutex<()>,
 }
@@ -94,8 +129,10 @@ impl Store {
     }
 
     pub fn at(dir: PathBuf) -> Self {
+        let prefs = fs::read(dir.join("settings.json")).unwrap_or_default();
         Self {
             dir,
+            prefs: Mutex::new(serde_json::from_slice(&prefs).unwrap_or_default()),
             rejected: Mutex::default(),
             write: Mutex::default(),
         }
@@ -124,7 +161,33 @@ impl Store {
 
     pub fn remove(&self, code: &str) -> io::Result<()> {
         self.rejected.lock().unwrap().remove(code);
-        self.change(|all| drop(all.remove(code)))
+        self.change(|all| drop(all.remove(code)))?;
+        self.change_prefs(|all| drop(all.remove(code)))
+    }
+
+    pub fn prefs(&self, code: &str) -> Prefs {
+        let all = self.prefs.lock().unwrap();
+        all.get(code).cloned().unwrap_or_default()
+    }
+
+    pub fn set_prefs(&self, code: &str, mut prefs: Prefs) -> io::Result<()> {
+        prefs.name = plain(&prefs.name).trim().into();
+        self.change_prefs(|all| drop(all.insert(code.into(), prefs)))
+    }
+
+    /// Counts only once it is on disk.
+    fn change_prefs(&self, f: impl FnOnce(&mut BTreeMap<String, Prefs>)) -> io::Result<()> {
+        let mut all = self.prefs.lock().unwrap();
+        let mut new = all.clone();
+        f(&mut new);
+        if new == *all {
+            return Ok(());
+        }
+        let tmp = self.dir.join("settings.json.tmp");
+        keys::write_private(&tmp, &serde_json::to_vec_pretty(&new)?)?;
+        fs::rename(tmp, self.dir.join("settings.json"))?;
+        *all = new;
+        Ok(())
     }
 
     pub fn reject(&self, code: &str, info: Info) {
@@ -145,6 +208,23 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_are_kept_until_the_worker_is_removed() {
+        let d = tempfile::tempdir().unwrap();
+        let open = || Store::at(d.path().into());
+        let set = Prefs {
+            name: " <b>Den ".into(),
+            paused: true,
+            ..Prefs::default()
+        };
+        open().set_prefs("a", set).unwrap();
+        let has = open().prefs("a");
+        assert_eq!((&*has.name, has.paused, has.ci), ("bDen", true, true));
+        assert_eq!(open().prefs("b"), Prefs::default());
+        open().remove("a").unwrap();
+        assert_eq!(open().prefs("a"), Prefs::default());
+    }
 
     #[test]
     fn names_from_strangers_cannot_carry_markup() {

@@ -418,7 +418,7 @@ impl Hub {
             let have = tools::all(&self.store.dir, &p.info.os).into_iter();
             let have = have.map(|(name, t)| json!({ "name": name, "version": t.version }));
             json!({
-                "id": code, "name": p.info.name, "os": p.info.os, "arch": p.info.arch,
+                "id": code, "name": p.prefs.name(&p.info), "os": p.info.os, "arch": p.info.arch,
                 "version": p.info.version, "labels": labels(&p.info), "state": p.ci_state(),
                 "unsandboxed": p.info.unsandboxed,
                 "why": p.why, "tools": have.collect::<Vec<_>>(),

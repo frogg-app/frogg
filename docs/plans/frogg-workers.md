@@ -120,7 +120,9 @@ user returns.
   browsers only ever run inside the sandbox.
 - **No sandbox, by the owner's choice (0.8.3).** **Run jobs without the sandbox** in the worker's settings
   (`noSandbox` in `settings.json`) runs the same helper on the PC itself, as its owner. Only the PC can turn
-  it on, never the daemon. It is off by default, the worker's status says "no sandbox", and Frogg shows it
+  it on, unless its owner also turns on **Let Frogg turn the sandbox off** (`remoteSandbox`, off by default). Then a
+  person can do it in Frogg, from the worker's dialog. The worker checks that itself. Turning the sandbox on again
+  from Frogg needs no permission. It is off by default, the worker's status says "no sandbox", and Frogg shows it
   on the computer's row. See [Without the sandbox](#without-the-sandbox).
 - **Log:** the PC keeps a local record of every job, and the tray has **Pause** and **Disconnect**.
 - **Updates:** signed, and never pushed by the daemon: the worker gets them itself, see [Releases](#releases).
@@ -164,7 +166,7 @@ the same way. On a real PC a CI job started and ran, but none has finished yet.
 
 ## What is built
 
-`plugins/workers` (`frogg.workers`): approval popups, the Workers panel (with bars for CPU, graphics card, memory and disk, and a line of the jobs sent in the last 24 hours, `src/history.ts`), the download and pairing
+`plugins/workers` (`frogg.workers`): approval popups, the Workers panel (with bars for CPU, graphics card, memory and disk, and a line of the jobs sent in the last 24 hours that tells the time and count where you point, `src/history.ts`; a click opens a worker with its running and past jobs (`src/jobs.ts`), their source, and what this host gives it), the download and pairing
 link, settings, and a `browser_worker` agent tool. It runs the hub below. The popups use `ctx.ui.setNotice`, added
 to the plugin API for this.
 

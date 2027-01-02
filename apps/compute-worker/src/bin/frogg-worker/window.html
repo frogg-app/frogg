@@ -427,6 +427,13 @@
           Much faster. Jobs then run on this PC as you: they can read and change everything you can,
           and use your network. Only for a Frogg host whose every user and agent you trust.
         </p>
+        <button class="switch" role="switch" id="bareRemote" data-do="bareRemote">
+          <span>Let Frogg turn the sandbox off</span><i></i>
+        </button>
+        <p class="hint">
+          People on your Frogg host can then make the choice above from there. They can always turn
+          the sandbox on again.
+        </p>
         <label class="row"
           ><span>Sandbox memory</span
           ><select
@@ -689,6 +696,7 @@
       $("builds").setAttribute("aria-checked", s.builds);
       $("ci").setAttribute("aria-checked", s.ci);
       $("bare").setAttribute("aria-checked", s.settings.noSandbox);
+      $("bareRemote").setAttribute("aria-checked", s.settings.remoteSandbox);
       $("bareHint").style.color = s.settings.noSandbox ? "var(--amber)" : "";
       $("log").hidden = !s.activity.length;
       $("activity").replaceChildren(
