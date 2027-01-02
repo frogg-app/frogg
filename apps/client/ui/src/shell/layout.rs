@@ -12,11 +12,13 @@ use super::navs::{Dock, SessionTabs, ToolSwitch, TopNav};
 use super::phone_tabs::PhoneTabs;
 use super::rail::Rail;
 use super::side_nav::{Aside, AsideReturn, ColumnFoot, ColumnSearch, DrawerToggle, SideNav};
+use super::sizer::Sizer;
 use super::status_bar::StatusBar;
 use super::tools::meta;
 use crate::state::{AppState, Tool};
 use crate::theme::layout::FormFactor;
 use crate::theme::layouts::Frame;
+use crate::theme::pane_sizes::Pane;
 use crate::views::{self, panels as p};
 
 fn side_panel(tool: Tool) -> AnyView {
@@ -433,7 +435,7 @@ pub fn Shell() -> impl IntoView {
                             {f.tabs.then(|| view! { <SessionTabs /> })}
                             {inner}
                         </div>
-                        {move || (f.aside && chatting.get()).then(|| view! { <Aside /> })}
+                        {move || (f.aside && chatting.get()).then(|| view! { <Sizer pane=Pane::Aside /> <Aside /> })}
                     </div>
                 }
             };
@@ -473,6 +475,7 @@ pub fn Shell() -> impl IntoView {
                                             <div class="side" class:tablet=tablet class:hidden=side_hidden aria-hidden=move || side_hidden().to_string()>
                                                 {parts(f, view! { <div class="side-in">{side}</div> }.into_any())}
                                             </div>
+                                            {move || (!side_hidden()).then(|| view! { <Sizer pane=Pane::List /> })}
                                             {main(f, detail.into_any())}
                                         </div>
                                     </div>

@@ -33,6 +33,64 @@
   background: var(--bg2);
   transition: width calc(var(--dur-medium, 200ms) * var(--motion)) var(--ease);
 }
+/* Drag handles between panes (shell/sizer.rs): no room of their own, a line when pointed at. */
+.sizer {
+  position: relative;
+  z-index: 6;
+  flex: none;
+  width: 9px;
+  margin: 0 -5px 0 -4px;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+.sizer.upright {
+  width: auto;
+  height: 9px;
+  margin: -4px 0 -5px;
+  cursor: row-resize;
+}
+.sizer::after {
+  content: "";
+  position: absolute;
+  inset: 0 3px;
+  border-radius: 2px;
+  background: var(--cyan);
+  opacity: 0;
+  transition: opacity calc(var(--dur-short, 140ms) * var(--motion)) var(--ease);
+}
+.sizer.upright::after {
+  inset: 3px 0;
+}
+.sizer:hover::after {
+  opacity: 0.55;
+  transition-delay: 80ms;
+}
+.sizer:is(.on, :focus-visible)::after {
+  opacity: 1;
+}
+/* The conversation's edges, just outside its text. */
+.sizer.chat-edge {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  bottom: 0;
+  left: min(calc(50% + var(--tl-w) / 2), calc(100% - 22px));
+  margin: 0;
+}
+.sizer.chat-edge.start {
+  left: max(calc(50% - var(--tl-w) / 2 - 9px), 0px);
+}
+.side-chat .sizer {
+  display: none;
+}
+:root[data-sizing] {
+  cursor: col-resize;
+  user-select: none;
+}
+:root[data-sizing] .side {
+  transition: none;
+}
 .side.tablet {
   width: min(var(--side-w, 300px), 300px);
 }

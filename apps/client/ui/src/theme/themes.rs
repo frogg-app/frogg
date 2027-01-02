@@ -1036,6 +1036,7 @@ const MIDNIGHT_LOOK: Look = Look {
     },
     density: Density::Comfortable,
     layouts: &[
+        super::layouts::ISLANDS.id,
         super::layouts::SIDEBAR.id,
         super::layouts::CLASSIC.id,
         super::layouts::SPLIT.id,
@@ -1142,6 +1143,7 @@ const FOREST_LOOK: Look = Look {
     },
     density: Density::Comfortable,
     layouts: &[
+        super::layouts::TOPBAR.id,
         super::layouts::CLASSIC.id,
         super::layouts::RAIL.id,
         super::layouts::SPLIT.id,
@@ -1253,6 +1255,7 @@ const DAWN_LOOK: Look = Look {
     },
     density: Density::Comfortable,
     layouts: &[
+        super::layouts::DOCK.id,
         super::layouts::SIDEBAR.id,
         super::layouts::CLASSIC.id,
         super::layouts::SPLIT.id,
@@ -1329,7 +1332,12 @@ const PHOSPHOR_LOOK: Look = Look {
         ..Components::BRACKET
     },
     density: Density::Compact,
-    ..Look::BRACKET
+    layouts: &[
+        super::layouts::WORKBENCH.id,
+        super::layouts::CLASSIC.id,
+        super::layouts::SPLIT.id,
+        super::layouts::FOCUS.id,
+    ],
 };
 
 /// Amber-on-black terminal: everything in the code face.
@@ -1600,6 +1608,19 @@ pub fn find_theme(id: &str) -> &'static ThemeDef {
 thread_local! {
     /// Themes contributed at runtime (plugins), keyed by id; registration order is kept.
     static EXTRA: std::cell::RefCell<Vec<(&'static ThemeDef, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The same theme for the other scheme: `x` and `x-light`, one dark and one light.
+pub fn counterpart(id: &str) -> Option<&'static ThemeDef> {
+    let all = all();
+    let me = all.iter().find(|t| t.id == id)?;
+    let other = match id.strip_suffix("-light") {
+        Some(dark) => dark.to_owned(),
+        None => format!("{id}-light"),
+    };
+    all.iter()
+        .copied()
+        .find(|t| t.id == other && t.scheme != me.scheme)
 }
 
 /// Built-ins, then registered themes.
@@ -2127,6 +2148,19 @@ mod tests {
     }
 
     #[test]
+    fn dark_and_light_versions_find_each_other() {
+        let other = |id: &str| counterpart(id).map(|t| t.id);
+        for id in ["material", "graphite", "clean", "claude"] {
+            let light = format!("{id}-light");
+            assert_eq!(other(id), Some(light.as_str()));
+            assert_eq!(other(&light), Some(id));
+        }
+        for id in ["midnight", "dawn", "blue-tech", "nope"] {
+            assert_eq!(other(id), None);
+        }
+    }
+
+    #[test]
     fn contributed_look_validates_against_the_enums() {
         let spec: ThemeSpec = serde_json::from_value(serde_json::json!({
             "id": "slate",
@@ -2175,6 +2209,10 @@ mod tests {
         for t in [GRAPHITE, GRAPHITE_LIGHT, MATERIAL_LIGHT, BLUE_TECH] {
             assert_eq!(t.look.layouts[0], "classic", "{}", t.id);
         }
+        assert_eq!(MIDNIGHT.look.layouts[0], "islands");
+        assert_eq!(FOREST.look.layouts[0], "topbar");
+        assert_eq!(DAWN.look.layouts[0], "dock");
+        assert_eq!(PHOSPHOR.look.layouts[0], "workbench");
     }
 
     #[test]

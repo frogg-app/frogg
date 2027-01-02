@@ -1204,7 +1204,7 @@
 /* Composer */
 .chat-composer {
   padding: 6px 16px 14px;
-  max-width: 892px;
+  max-width: var(--composer-w, 892px);
   width: 100%;
   margin: 0 auto;
 }

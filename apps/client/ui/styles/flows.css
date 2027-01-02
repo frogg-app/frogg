@@ -639,6 +639,7 @@
   }
 }
 .theme-card {
+  position: relative;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -658,6 +659,16 @@
 .theme-card.on {
   border-color: var(--cyan);
   background: var(--cyan-wash);
+}
+/* Dark over light, cut along the diagonal, for a theme with both. */
+.mini-pair {
+  position: relative;
+  display: block;
+}
+.mini-half {
+  position: absolute;
+  inset: 0;
+  clip-path: polygon(100% 0, 100% 100%, 0 100%);
 }
 .mini {
   height: 96px;
@@ -750,6 +761,19 @@
 }
 .theme-card-t {
   font: 600 calc(13.5px * var(--text-scale)) var(--font-display);
+  color: var(--text);
+}
+/* In the picture's top right corner. */
+.theme-card-schemes {
+  position: absolute;
+  top: 15px;
+  right: 15px;
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px 5px;
+  border: var(--bw) solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
   color: var(--text);
 }
 .theme-card-d {

@@ -22,6 +22,7 @@ pub mod popout;
 pub mod rail;
 pub mod side_chats;
 pub mod side_nav;
+pub mod sizer;
 pub mod status_bar;
 pub mod title_bar;
 pub mod toast;

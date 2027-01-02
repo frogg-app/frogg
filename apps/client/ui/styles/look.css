@@ -218,7 +218,7 @@
 
 /* ================= Shell layouts (data-layout / data-nav / data-sessions) ================= */
 /* Slim icon rail (data-rail="slim"): narrower, square soft items, no glide bar. */
-:root[data-rail="slim"] .rail-slot,
+:root[data-rail="slim"] .rail-slot:not(.pinned),
 :root[data-rail="slim"] .rail:not(.open) {
   width: var(--rail-w);
 }
@@ -581,6 +581,7 @@
 /* ================= Split layout: right pane (data-aside="on") ================= */
 .aside {
   width: var(--aside-w);
+  max-width: calc(100% - 360px);
   flex: none;
   min-height: 0;
   display: flex;
@@ -663,9 +664,18 @@
 }
 .main-split.stacked > .aside {
   width: auto;
-  height: min(var(--aside-w), 45%);
+  height: min(var(--aside-w), calc(100% - 240px));
+  max-width: none;
   border-left: 0;
   border-top: var(--bw) solid var(--line);
+}
+/* The stacked pane is shorter than the branch and commit boxes: they scroll away with the files. */
+.main-split.stacked .aside-body > .panel:has(> .pn-commit) {
+  overflow-y: auto;
+}
+.main-split.stacked .aside-body > .panel:has(> .pn-commit) > .panel-scroll {
+  flex: none;
+  overflow: visible;
 }
 
 /* ================= Tools along the top, dock, tool menu (data-nav) ================= */
@@ -931,6 +941,13 @@
 }
 :root[data-surface="islands"] .root:not(.phone) :is(.set-frame-row, .main-split, .drawer-host) {
   gap: 10px;
+}
+/* The handle sits in the gap between two cards and adds none. */
+:root[data-surface="islands"] .root:not(.phone) .sizer:not(.chat-edge) {
+  margin: 0 -10px 0 -9px;
+}
+:root[data-surface="islands"] .root:not(.phone) .sizer.upright {
+  margin: -9px 0 -10px;
 }
 :root[data-surface="islands"] .root:not(.phone) .shell-row {
   padding: 10px;

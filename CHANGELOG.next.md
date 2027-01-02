@@ -6,6 +6,16 @@ Short notes for each Frogg Next release, newest first.
 
 - Files plays video (MP4, MOV, WebM, MKV) and sound (MP3, M4A, WAV, FLAC, OGG), and shows PDFs, fonts
   and more pictures: HEIC, TIFF, AVIF, BMP and ICO. Video and sound can be up to 200 MB.
+- Themes with a dark and a light version are one card, drawn half and half. Choose Dark or Light above
+  the list.
+- Layout sits with the themes in Settings and no longer changes with your colours: keep Theme's own, or
+  pick one layout for every theme. The layout you use now carries over.
+- Midnight opens in Islands, Forest in Top bar, Dawn in Dock and Phosphor in Workbench.
+- Drag the lines between panes to resize the session list, the changes and terminals pane and the
+  conversation. Each layout remembers its sizes; double-click a line to reset it.
+- The rail can stay icons only, with no opening on hover (the button at its foot, or Settings →
+  Appearance → Rail). Keeping the slim rail open no longer covers the list.
+- In the Workbench layout, the changes pane scrolls instead of running under the status bar.
 - Theme studio (Settings → Appearance → Create a theme): describe a theme and an agent on your host
   makes it, or set colours, shapes and layout by hand. You see it on a separate page with sample
   data, in desktop, tablet and phone size, and your app changes only when you choose Use this theme.
