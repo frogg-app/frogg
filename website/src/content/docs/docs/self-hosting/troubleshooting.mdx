@@ -94,6 +94,7 @@ run `frogg status` to confirm.
 | Symptom | Cause and fix |
 | ------- | ------------- |
 | Dictation or voice alerts unavailable | Voice is off on the daemon: the local speech runtime is unavailable, or `features.voice.enabled` is `false`. Check the daemon log |
+| `Failed to load the local STT model in ...: the model is damaged` | Delete the folder it names. The daemon downloads the model again |
 | First use is slow | Local speech models are downloading to `~/.frogg/models/local-speech` |
 | `Sign in to Claude Code or Codex on this daemon.` | Companion needs a signed-in subscription CLI, or `features.companion.backend: "api"` with an Anthropic key |
 | `Another device is using Companion on this daemon.` | One conversation per daemon. End it on the other device |

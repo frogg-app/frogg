@@ -106,6 +106,7 @@ static BEFORE_TESTS: extern "C" fn(libc::c_int, *const *const libc::c_char) = {
             OsString::from_vec(text.to_bytes().to_vec())
         };
         run_if_asked((0..count as isize).map(arg));
+        crate::voice::model_check::run_if_asked((0..count as isize).map(arg));
     }
     before
 };

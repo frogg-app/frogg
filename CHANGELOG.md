@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **A damaged speech model no longer crashes the daemon (Frogg Next).** Pressing the microphone with a
+  partly unpacked model ended the Linux daemon and every agent on it. Each model is now tried in a
+  separate process first, so you get an error instead. A model file that is cut off no longer counts
+  as installed and is downloaded again.
 - **Storage has one scan, and it is much faster (Frogg Next).** **Analyse** and **Run disk map** each
   scanned the whole host and only one of them moved the "Scanned … ago" time. Now one scan feeds every
   tab, and opening Storage runs it when the last is over an hour old. Files are read once instead of up

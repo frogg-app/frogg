@@ -113,6 +113,29 @@ async fn a_model_is_downloaded_through_a_redirect_and_installed_once() {
     assert_eq!(*seen.lock().unwrap(), [PIPER_PATH, "/cdn"]);
 }
 
+/// An interrupted unpack once left 391 of 652 MB, which counted as installed and crashed the daemon.
+#[tokio::test]
+async fn a_cut_off_model_is_downloaded_again() {
+    // ir_version 8, then a 300-byte graph.
+    let whole = [&[0x08, 8, 0x3a, 0xac, 0x02][..], &[1; 300]].concat();
+    let dir = tmp();
+    let dest = dir.0.join("vits-piper-en_US-ljspeech-medium");
+    std::fs::create_dir_all(dest.join("espeak-ng-data")).unwrap();
+    std::fs::write(dest.join("tokens.txt"), "tokens").unwrap();
+    let model = dest.join("en_US-ljspeech-medium.onnx");
+    std::fs::write(&model, &whole).unwrap();
+    assert!(missing(&dir.0, &[PIPER.into()]).is_empty());
+
+    for cut in [6, 200, whole.len() - 1] {
+        std::fs::write(&model, &whole[..cut]).unwrap();
+        assert_eq!(missing(&dir.0, &[PIPER.into()]), [PIPER], "{cut}");
+    }
+    let body = archive("vits-piper-en_US-ljspeech-medium", PIPER_FILES);
+    let (base, _) = serve(routes(&[(PIPER_PATH, ok(&body))])).await;
+    ensure(&base, &dir.0, PIPER).await.unwrap();
+    assert_eq!(std::fs::read(&model).unwrap(), b"onnx");
+}
+
 #[tokio::test]
 async fn a_bad_download_never_looks_installed() {
     let whole = archive("vits-piper-en_US-ljspeech-medium", PIPER_FILES);
