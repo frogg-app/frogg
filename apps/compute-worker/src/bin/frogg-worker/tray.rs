@@ -148,6 +148,9 @@ fn open(file: &str) {
 
 pub fn run(app: Arc<App>) -> io::Result<()> {
     let err = |e: &dyn std::fmt::Display| io::Error::other(format!("tray icon: {e}"));
+    if let Ok(exe) = std::env::current_exe() {
+        crate::pin::keep(&exe);
+    }
     let events = EventLoopBuilder::<String>::with_user_event().build();
     let proxy = events.create_proxy();
     // Only shown when the window can't open: the same choices without it.

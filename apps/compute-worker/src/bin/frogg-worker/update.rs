@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Condvar, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Where the feed is. `worker-release.yml` in Frogg's repository writes and signs it.
@@ -122,15 +122,23 @@ fn hidden(c: &mut Command) -> &mut Command {
 
 /// With the system's own curl: Windows 10, macOS and Linux desktops have it. What it brings is
 /// checked afterwards, so it is trusted with nothing.
-fn fetch(url: &str, to: &Path, most: u64) -> io::Result<()> {
+fn fetch(url: &str, to: &Path, most: u64, progress: &dyn Fn(u64)) -> io::Result<()> {
     let mut c = Command::new("curl");
     c.args(["-fsSL", "--proto", "=https", "--proto-redir", "=https"])
-        .args(["--retry", "3", "--connect-timeout", "20", "--max-filesize"])
+        .args(["--retry", "3", "--connect-timeout", "20"])
+        // A connection that stands still would otherwise hold the update up for good.
+        .args(["--speed-limit", "1000", "--speed-time", "60"])
+        .arg("--max-filesize")
         .arg(most.to_string())
         .arg("-o")
         .arg(to)
         .arg(url);
-    let out = hidden(&mut c).stderr(Stdio::piped()).output()?;
+    let mut curl = hidden(&mut c).stderr(Stdio::piped()).spawn()?;
+    while curl.try_wait()?.is_none() {
+        progress(fs::metadata(to).map_or(0, |m| m.len()));
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let out = curl.wait_with_output()?;
     if !out.status.success() {
         let said = String::from_utf8_lossy(&out.stderr);
         return Err(no(format!("{url}: {}", said.trim())));
@@ -175,17 +183,33 @@ fn program(version_dir: &Path) -> PathBuf {
     version_dir.join("frogg-worker").join(name)
 }
 
+/// How a download goes, as Frogg shows it. The plugin reads the numbers for its bar.
+fn downloading(version: &str, got: u64, all: u64) -> String {
+    let mb = |n: u64| n / 1_000_000;
+    format!(
+        "Downloading {version} ({} of {} MB)",
+        mb(got.min(all)),
+        mb(all)
+    )
+}
+
 /// Gets, checks and unpacks a newer worker. `None` when this one is current.
-fn prepare(dir: &Path) -> io::Result<Option<(String, PathBuf)>> {
+fn prepare(dir: &Path, tell: &dyn Fn(&str)) -> io::Result<Option<(String, PathBuf)>> {
     let work = dir.join("update");
     let _ = fs::remove_dir_all(&work);
     fs::create_dir_all(&work)?;
     let (feed, sig) = (work.join(FEED), work.join("feed.sig"));
-    fetch(&format!("{RELEASES}/worker-feed/{FEED}"), &feed, MAX_FEED)?;
+    fetch(
+        &format!("{RELEASES}/worker-feed/{FEED}"),
+        &feed,
+        MAX_FEED,
+        &|_| (),
+    )?;
     fetch(
         &format!("{RELEASES}/worker-feed/{FEED}.sig"),
         &sig,
         MAX_FEED,
+        &|_| (),
     )?;
     let found = newer(
         &fs::read(&feed)?,
@@ -203,7 +227,17 @@ fn prepare(dir: &Path) -> io::Result<Option<(String, PathBuf)>> {
         say!("getting Frogg Worker {version}");
         let zip = work.join(&package.file);
         let url = format!("{RELEASES}/worker-v{version}/{}", package.file);
-        fetch(&url, &zip, package.bytes.min(MAX_PACKAGE))?;
+        // Said again only when it changed, and not more than once a second.
+        let last = std::cell::RefCell::new((Instant::now(), String::new()));
+        fetch(&url, &zip, package.bytes.min(MAX_PACKAGE), &|got| {
+            let now = downloading(&version, got, package.bytes);
+            let mut last = last.borrow_mut();
+            if last.1.is_empty() || (last.1 != now && last.0.elapsed() >= Duration::from_secs(1)) {
+                tell(&now);
+                *last = (Instant::now(), now);
+            }
+        })?;
+        tell("Checking and unpacking the update");
         if fs::metadata(&zip)?.len() != package.bytes || sha256(&zip)? != package.sha256 {
             return Err(no("the package isn't the one the feed names"));
         }
@@ -240,7 +274,10 @@ pub fn clean_up(dir: &Path) {
 
 #[cfg(windows)]
 fn start(_: &App, version: &str, exe: &Path) {
-    match hidden(&mut Command::new(exe)).stderr(Stdio::null()).spawn() {
+    match hidden(Command::new(exe).arg("--quiet"))
+        .stderr(Stdio::null())
+        .spawn()
+    {
         Ok(_) => say!("started Frogg Worker {version}, which takes over"),
         Err(e) => say!("couldn't start Frogg Worker {version}: {e}"),
     }
@@ -307,22 +344,20 @@ pub fn watch(app: &App) {
     let dir = config::dir();
     let mut asked = wait(FIRST);
     loop {
-        // Frogg shows it beside this worker, but only once it asked.
+        // Frogg shows it beside this worker, but only once it asked. That can be halfway.
         let tell = |what: &str| {
-            if asked {
+            if asked || *ASKED.0.lock().unwrap() {
                 app.reply(&Frame::new(Kind::Update, 0, what));
             }
         };
         if app.config.lock().unwrap().auto_update {
             tell("Getting the update");
-            match prepare(&dir) {
+            match prepare(&dir, &tell) {
                 Ok(Some((version, exe))) => {
                     say!("Frogg Worker {version} is ready, starting it once no job runs");
-                    if app.busy() {
-                        tell("Updates once its jobs end");
-                    }
                     // It asks this one to quit, which would end a job.
                     while app.busy() {
+                        tell("Updates once its jobs end");
                         std::thread::sleep(Duration::from_secs(5));
                     }
                     if app.config.lock().unwrap().auto_update {
@@ -349,6 +384,13 @@ pub fn watch(app: &App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn says_how_a_download_goes_within_what_the_hub_lets_through() {
+        let said = downloading("0.8.13", 45_600_000, 582_646_676);
+        assert_eq!(said, "Downloading 0.8.13 (45 of 582 MB)");
+        assert!(said.len() <= 60);
+    }
 
     #[test]
     fn being_asked_ends_the_wait_once() {

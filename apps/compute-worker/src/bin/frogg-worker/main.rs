@@ -17,6 +17,8 @@ mod log;
 #[cfg(target_os = "linux")]
 mod panel;
 mod pc;
+#[cfg(windows)]
+mod pin;
 mod policy;
 mod sandbox;
 #[cfg_attr(windows, path = "tray.rs")]

@@ -534,6 +534,28 @@ struct Meter {
     values: Vec<f64>,
     /// When the first value begins and how long each lasts, in ms.
     times: Option<(f64, f64)>,
+    /// On a row of its own.
+    wide: bool,
+    /// Goes on without saying how far it is: the bar moves instead of filling up.
+    busy: bool,
+}
+
+/// Where a meter goes, from top to bottom.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Row {
+    Full,
+    Shared,
+    Line,
+}
+
+impl Meter {
+    fn row(&self) -> Row {
+        match (self.values.len() > 1, self.wide) {
+            (true, _) => Row::Line,
+            (_, true) => Row::Full,
+            _ => Row::Shared,
+        }
+    }
 }
 
 /// The most points a line can have.
@@ -598,6 +620,8 @@ fn take_meters(v: &mut Value) -> HashMap<String, Vec<Meter>> {
                 times: m["start"]
                     .as_f64()
                     .zip(m["step"].as_f64().filter(|s| *s > 0.0)),
+                wide: m["wide"] == true,
+                busy: m["busy"] == true,
             })
         };
         out.insert(s(item, "id"), all.iter().filter_map(read).take(6).collect());
@@ -614,9 +638,9 @@ fn ItemMeters(
         all.with(|a| id.with_value(|i| a.get(i).cloned()))
             .unwrap_or_default()
     });
-    let labels = move |lines: bool| {
+    let labels = move |row: Row| {
         let all = mine.get().into_iter();
-        let some = all.filter(|m| (m.values.len() > 1) == lines);
+        let some = all.filter(|m| m.row() == row);
         some.map(|m| m.label).collect::<Vec<_>>()
     };
     let bar = move |label: String| {
@@ -688,7 +712,13 @@ fn ItemMeters(
             .into_any();
         }
         view! {
-            <div class="pn-meter" data-tone=move || m.get().map(|m| m.tone) title=move || m.get().and_then(|m| m.detail)>
+            <div
+                class="pn-meter"
+                class:pn-meter-full=move || m.get().is_some_and(|m| m.wide)
+                class:pn-meter-busy=move || m.get().is_some_and(|m| m.busy)
+                data-tone=move || m.get().map(|m| m.tone)
+                title=move || m.get().and_then(|m| m.detail)
+            >
                 <span class="pn-meter-label">{name.clone()}</span>
                 <span class="pn-meter-text t-mono">{get(|m| m.text)}</span>
                 <span
@@ -697,10 +727,10 @@ fn ItemMeters(
                     aria-label=name
                     aria-valuemin="0"
                     aria-valuemax="100"
-                    aria-valuenow=get(|m| format!("{:.0}", m.percent))
+                    aria-valuenow=move || m.get().filter(|m| !m.busy).map(|m| format!("{:.0}", m.percent))
                     aria-valuetext=get(|m| m.text)
                 >
-                    <i style:width=get(|m| format!("{}%", m.percent))></i>
+                    <i style:width=get(|m| if m.busy { "30%".into() } else { format!("{}%", m.percent) })></i>
                 </span>
             </div>
         }
@@ -708,10 +738,11 @@ fn ItemMeters(
     };
     view! {
         <Show when=move || mine.with(|m| !m.is_empty())>
+            <For each=move || labels(Row::Full) key=String::clone children=bar />
             <div class="pn-meters">
-                <For each=move || labels(false) key=String::clone children=bar />
+                <For each=move || labels(Row::Shared) key=String::clone children=bar />
             </div>
-            <For each=move || labels(true) key=String::clone children=bar />
+            <For each=move || labels(Row::Line) key=String::clone children=bar />
         </Show>
     }
 }
@@ -1621,6 +1652,14 @@ mod tests {
         let mut v = json!({"items": [{"id": "a", "meters": [
             {"label": "Jobs", "values": [0, 4], "start": 1000, "step": 500}]}]});
         assert_eq!(take_meters(&mut v)["a"][0].times, Some((1000.0, 500.0)));
+        let mut v = json!({"items": [{"id": "a", "meters": [
+            {"label": "Update", "percent": 0, "wide": true, "busy": true}, {"label": "CPU", "percent": 1}]}]});
+        let all = take_meters(&mut v);
+        assert!(all["a"][0].busy && !all["a"][1].busy);
+        assert_eq!(
+            (all["a"][0].row(), all["a"][1].row()),
+            (Row::Full, Row::Shared)
+        );
         assert_eq!(
             [-1.0, 0.24, 0.26, 2.0].map(|at| nearest(at, 3)),
             [0, 0, 1, 2]

@@ -91,6 +91,7 @@ test("tells how busy a PC is from other changes", () => {
   const usage = { cpu: 1, gpu: null, memory: null, disk: null };
   assert.equal(sameButUsage([pc({})], [pc({ usage, load: [1, 2, 3] })]), true);
   assert.equal(sameButUsage([pc({})], [pc({ usage, jobs: 1 })]), false);
+  assert.equal(sameButUsage([pc({ update: "a" })], [pc({ update: "b" })]), true);
 });
 
 test("asks only about waiting computers and never exceeds the host's limit", () => {
@@ -153,9 +154,31 @@ test("only an older worker that can be asked has an Update button", () => {
   const row = (over: Partial<Computer>) => panelItems([pc(over)], "0.8.8")[0];
   const labels = (over: Partial<Computer>) => row(over).actions.map((a) => a.label);
   const old = { version: "0.8.7", canUpdate: true };
-  assert.deepEqual(labels(old), ["Update", "Remove"]);
-  assert.match(row(old).subtitle, /0\.8\.8 is out/);
-  assert.match(row({ ...old, update: "Getting the update" }).subtitle, /Getting the update/);
+  assert.deepEqual(labels(old), ["Update to 0.8.8", "Remove"]);
+  const at = (update: string, over: Partial<Computer> = {}) => {
+    const r = row({ ...old, update, ...over });
+    return { ...r, labels: r.actions.map((a) => a.label), bar: r.meters?.[0] };
+  };
+  const going = at("Downloading 0.8.8 (291 of 582 MB)");
+  assert.deepEqual([going.badge, going.labels], ["Updating", ["Remove"]]);
+  assert.deepEqual(going.bar, {
+    label: "Updating to 0.8.8",
+    tone: "info",
+    wide: true,
+    percent: 50,
+    text: "291 of 582 MB · 50%",
+  });
+  assert.equal(going.subtitle, row(old).subtitle, "the line of text stays as it was");
+  // Up to 0.8.12 they don't say how far they are.
+  const size = () => 582_646_676;
+  const mute = { ...old, update: "Getting the update" };
+  const [silent] = panelItems([pc(mute)], "0.8.8", undefined, undefined, size);
+  assert.equal(silent.meters?.[0].text, "Downloading 582 MB");
+  assert.equal(at("Updates once its jobs end", { ciJob: true }).badge, "1 CI job");
+  const failed = at("Could not get the update. Its job log says why");
+  assert.deepEqual([failed.badge, failed.labels], ["Ready", ["Try again", "Remove"]]);
+  assert.match(failed.subtitle, /Could not get the update/);
+  assert.equal(failed.bar, undefined);
   assert.deepEqual(labels({ ...old, canUpdate: false }), ["Remove"]);
   assert.match(row({ ...old, canUpdate: false }).subtitle, /updates itself to 0\.8\.8/);
   assert.equal(row(old).title, "DESK · 0.8.7");

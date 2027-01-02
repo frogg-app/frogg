@@ -23,6 +23,7 @@ import {
   CI_EMPTY,
   ciForm,
   ciItems,
+  label,
   notices,
   panelItems,
   providerNotices,
@@ -155,7 +156,15 @@ export default async function activate(ctx: PluginContext): Promise<void> {
     if (Date.now() - drawn < WATCHED_MS) refreshSoon();
   }
 
+  /** Workers a person asked to update, and the version they had. */
+  const asked = new Map<string, string>();
   function update(all: Computer[]): void {
+    for (const c of all) {
+      const before = asked.get(c.code);
+      if (!before || !c.connected || c.version === before) continue;
+      asked.delete(c.code);
+      ctx.ui.notify(`${label(c)} now runs Frogg Worker ${c.version}.`);
+    }
     const known = new Set(computers.filter((c) => c.state === "waiting").map((c) => c.code));
     computers = all;
     const asking = ci.providers.filter((p) => p.state === "waiting").length;
@@ -373,9 +382,13 @@ export default async function activate(ctx: PluginContext): Promise<void> {
     "ci.cancel": "cancel-job",
   };
   for (const [method, cmd] of Object.entries(answers))
-    ctx.rpc.handle(method, (params, context: PluginRpcContext) =>
-      decide(cmd, (params as { code?: unknown } | null)?.code, context),
-    );
+    ctx.rpc.handle(method, async (params, context: PluginRpcContext) => {
+      const code = (params as { code?: unknown } | null)?.code;
+      const before = computers.find((c) => c.code === code)?.version;
+      const done = await decide(cmd, code, context);
+      if (cmd === "update" && before) asked.set(String(code), before);
+      return done;
+    });
   ctx.rpc.handle("workers.settings", async (params, context: PluginRpcContext) => {
     person(context);
     const { code, values } = (params as { code?: unknown; values?: unknown } | null) ?? {};
@@ -468,6 +481,7 @@ export default async function activate(ctx: PluginContext): Promise<void> {
           offer.version ?? undefined,
           (code) => history.of(code),
           (code) => jobs.of(code),
+          (on) => offer.feed.release?.packages.find((p) => p.platform.startsWith(`${on}-`))?.bytes,
         ),
       ],
       emptyText: problem ? `Not running: ${problem}` : "No workers yet. See Install.",

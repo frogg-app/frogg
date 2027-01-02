@@ -132,10 +132,27 @@ const rows = (cpu: number) =>
         { cpu: 6, gpu: null, memory: [14_300, 16_200], disk: [462_000, 476_000] },
         { why: "PC is in use" },
       ),
+      worker(
+        "upd8a-aaaaa",
+        "DEN",
+        { cpu: 3, gpu: 4, memory: [14_300, 16_200], disk: [262_000, 476_000] },
+        {
+          version: "0.5.9",
+          canUpdate: true,
+          update: `Downloading 0.6.0 (${cpu * 5} of 582 MB)`,
+        },
+      ),
+      worker(
+        "upd8b-bbbbb",
+        "ATTIC",
+        { cpu: 3, gpu: null, memory: [14_300, 16_200], disk: [262_000, 476_000] },
+        { version: "0.5.8", canUpdate: true, update: "Getting the update" },
+      ),
     ],
     "0.6.0",
     (code) => ({ values: sent[code] ?? day(""), start, step: HALF_HOUR }),
     (code) => (code === "gv7db-tsmq5" ? ranJobs : []),
+    () => 582_646_676,
   );
 
 await run(
@@ -157,7 +174,7 @@ await run(
         let n = 0;
         ctx.rpc.handle("workers.settings", ({ code, values }) => {
           if (code !== "gv7db-tsmq5" || values.name !== "Den" || values["pc.inUseCpuPercent"] !== 80 || values["pc.acceptCi"] !== false || values["pc.idleBrowsers"] !== "8") throw new Error("wrong settings");
-          for (const s of states) s[1].title = "Den";
+          for (const s of states) s.find((i) => i.id === code).title = "Den";
           return { ok: true };
         });
         ctx.rpc.handle("panel.workers.render", () => {
@@ -195,6 +212,20 @@ await run(
       [other, "Jobs: 0 in the last 24 hours"],
     ] as const)
       await of.getByRole("img", { name: text }).waitFor({ timeout: T });
+    // An update on its way has a bar of the whole width, and no button to press again.
+    for (const [name, text] of [
+      ["DEN", / of 582 MB · \d+%$/],
+      ["ATTIC", /^Downloading 582 MB$/],
+    ] as const) {
+      const of = page.locator(".pn-plugin-item").filter({ hasText: name });
+      const bar = of.locator(".pn-meter-full");
+      if (!text.test((await bar.locator(".pn-meter-text").innerText()).trim()))
+        throw new Error(`${name}: wrong progress`);
+      const [wide, all] = [await bar.boundingBox(), await of.locator(".pn-meters").boundingBox()];
+      if (!wide || !all || wide.width < all.width - 1) throw new Error(`${name}: a narrow bar`);
+      if (await of.getByRole("button", { name: /^Update/ }).count())
+        throw new Error(`${name}: can be pressed again`);
+    }
     await shot(page, "1-desktop");
 
     // Pointing at the line tells the time and the jobs there, also while the bars move.

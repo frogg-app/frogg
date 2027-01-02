@@ -144,10 +144,13 @@ export function meters(c: Computer) {
   ];
 }
 
-/** Whether two lists differ only in how busy the computers are. */
+/** What changes every few seconds. */
+const VOLATILE = new Set(["usage", "load", "update"]);
+
+/** Whether two lists differ only in how busy the computers are, or how far an update is. */
 export function sameButUsage(a: Computer[], b: Computer[]): boolean {
   const rest = (all: Computer[]) =>
-    JSON.stringify(all, (key, value) => (key === "usage" || key === "load" ? undefined : value));
+    JSON.stringify(all, (key, value) => (VOLATILE.has(key) ? undefined : value));
   return rest(a) === rest(b);
 }
 
@@ -172,12 +175,36 @@ function sentLine(sent: Sent) {
   };
 }
 
-/** What a worker does about its update; `latest` when it has an older version. */
-function updating(c: Computer, latest: string | null): string | null {
-  if (!latest) return null;
+/** What a worker says when its update ended without one. Anything else means that it is on its way. */
+const ENDED = /^(Could not|Up to date|Updates are turned off)/;
+
+/** Whether a worker with an older version is getting the new one. */
+const isUpdating = (c: Computer): boolean => !!c.update && !ENDED.test(c.update);
+
+/** A bar for an update on its way. `bytes` is what it downloads, for workers that don't say how far they are. */
+function updateMeter(c: Computer, latest: string, bytes?: number) {
+  const said = c.update ?? "";
+  const meter = { label: `Updating to ${latest}`, tone: "info", wide: true };
+  const mb = /^Downloading .*\((\d+) of (\d+) MB\)$/.exec(said);
+  if (mb) {
+    const percent = Math.min(100, Math.floor((100 * Number(mb[1])) / Math.max(1, Number(mb[2]))));
+    return { ...meter, percent, text: `${mb[1]} of ${mb[2]} MB · ${percent}%` };
+  }
+  // Downloaded, and waiting for its jobs.
+  if (said === "Updates once its jobs end")
+    return { ...meter, percent: 100, text: "Starts once its jobs end" };
+  const size = bytes ? ` ${Math.floor(bytes / 1e6)} MB` : "";
+  const text = said === "Getting the update" ? `Downloading${size}` : said;
+  return { ...meter, percent: 0, busy: true, text };
+}
+
+/** What to say about a newer version; `latest` when it has an older one. */
+function updateNote(c: Computer, latest: string | null): string | null {
+  // The button or the bar says it.
+  if (!latest || isUpdating(c)) return null;
   if (c.update) return c.update;
+  if (c.canUpdate) return null;
   // Those that can't be asked still look by themselves, since 0.8.3.
-  if (c.canUpdate) return `${latest} is out`;
   if (!older(c.version, "0.8.3")) return `updates itself to ${latest} within 6 hours`;
   return `update to ${latest} under Install`;
 }
@@ -344,36 +371,65 @@ function dialog(c: Computer, jobs: WorkerJob[]) {
   };
 }
 
+/** What it takes now, besides browsers. */
+const taken = (c: Computer) => [
+  c.builds && "takes builds",
+  c.ci && "takes CI jobs",
+  c.unsandboxed && "no sandbox",
+];
+
+/** The buttons of a worker, for the state it is in. */
+function buttons(c: Computer, latest: string, outdated: boolean) {
+  const params = { code: c.code };
+  const approve = { label: "Approve", method: "workers.approve", params };
+  const remove = {
+    label: "Remove",
+    method: "workers.remove",
+    params,
+    confirm: "Press again to remove",
+  };
+  return {
+    waiting: [approve, { label: "Reject", method: "workers.reject", params }],
+    approved: [
+      ...(outdated && c.canUpdate && !isUpdating(c)
+        ? [
+            {
+              label: c.update ? "Try again" : `Update to ${latest}`,
+              method: "workers.update",
+              params,
+            },
+          ]
+        : []),
+      remove,
+    ],
+    rejected: [approve],
+  }[c.state];
+}
+
+/** The state in a word or two. An update shows while there is nothing else to say. */
+function badgeOf(c: Computer, updating: boolean): string {
+  const now = status(c);
+  return updating && (now === "Ready" || now === "Paused") ? "Updating" : now;
+}
+
 export function panelItems(
   all: Computer[],
   latest = "0.0.0",
   sent?: (code: string) => Sent,
   jobs?: (code: string) => WorkerJob[],
+  /** What a worker of this system downloads to update. */
+  bytes?: (os: string) => number | undefined,
 ) {
   const sorted = [...all].sort(
     (a, b) => RANK[a.state] - RANK[b.state] || label(a).localeCompare(label(b)),
   );
   return sorted.map((c) => {
-    const params = { code: c.code };
-    const approve = { label: "Approve", method: "workers.approve", params };
-    const remove = {
-      label: "Remove",
-      method: "workers.remove",
-      params,
-      confirm: "Press again to remove",
-    };
     const outdated = c.state === "approved" && c.connected && older(c.version, latest);
-    const actions = {
-      waiting: [approve, { label: "Reject", method: "workers.reject", params }],
-      approved: [
-        ...(outdated && c.canUpdate ? [{ label: "Update", method: "workers.update", params }] : []),
-        remove,
-      ],
-      rejected: [approve],
-    }[c.state];
+    const updating = outdated && isUpdating(c);
     const live = c.state === "approved" && c.connected;
     const detail = live && c.why ? c.why : null;
     const lines = [
+      ...(updating ? [updateMeter(c, latest, bytes?.(c.os))] : []),
       ...(live ? meters(c) : []),
       ...(sent && c.state === "approved" ? [sentLine(sent(c.code))] : []),
     ];
@@ -385,18 +441,17 @@ export function panelItems(
       title: live && c.version ? `${label(c)} · ${c.version}` : label(c),
       subtitle: [
         system(c),
-        `code ${c.code}`,
+        // Once approved, its details have it.
+        c.state !== "approved" && `code ${c.code}`,
         detail,
-        live && c.builds && "takes builds",
-        live && c.ci && "takes CI jobs",
-        live && c.unsandboxed && "no sandbox",
+        ...(live ? taken(c) : []),
         cpu,
-        updating(c, outdated ? latest : null),
+        updateNote(c, outdated ? latest : null),
       ]
         .filter(Boolean)
         .join(" · "),
-      badge: status(c),
-      actions,
+      badge: badgeOf(c, updating),
+      actions: buttons(c, latest, outdated),
       meters: lines.length > 0 ? lines : undefined,
       dialog: dialog(c, jobs?.(c.code) ?? []),
     };
@@ -649,7 +704,7 @@ export function addGuide(link: string, web = false): string {
     "Frogg Worker sets up the rest. The code also approves the computer.",
     `**Without a code**, or with Frogg Worker before 0.8.8: copy this link and press **Pair** there${web ? " (0.7 or newer)" : ""}. Frogg then asks you to approve the computer.`,
     `\`\`\`\n${link}\n\`\`\``,
-    "**To update:** Frogg Worker does it by itself, or press **Update** under Workers. Before 0.8.3, install it once more as above. It takes over from the old one and keeps the pairing and settings.",
+    "**To update:** Frogg Worker does it by itself, or press its **Update** button under Workers. Before 0.8.3, install it once more as above. It takes over from the old one and keeps the pairing and settings.",
   ].join("\n\n");
 }
 
