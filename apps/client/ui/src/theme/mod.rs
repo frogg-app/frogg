@@ -6,6 +6,7 @@ pub mod checks;
 pub mod layout;
 pub mod layouts;
 pub mod look;
+pub mod pane_sizes;
 pub mod themes;
 pub mod tokens;
 
@@ -20,7 +21,8 @@ use crate::state::storage;
 const KEY: &str = "frogg.next.theme";
 const SHELL_KEY: &str = "frogg.next.chrome";
 /// The layout chosen per theme: `{ themeId: layoutId }`.
-const LAYOUT_KEY: &str = "frogg.next.layouts";
+const LAYOUT_KEY: &str = "frogg.next.layout";
+const OLD_LAYOUT_KEY: &str = "frogg.next.layouts";
 /// Colour overrides of the themes not active now: `{ themeId: { key: "#rrggbb" } }`.
 const OVERRIDES_KEY: &str = "frogg.next.themeOverrides";
 /// Themes the user imported: a list of `ThemeSpec`.
@@ -164,7 +166,7 @@ pub struct ThemeStore {
     pub choice: RwSignal<ThemeChoice>,
     /// Bumped whenever the set of available themes changes (plugin themes come and go).
     pub catalog: RwSignal<u32>,
-    /// The active theme's layout (its stored choice when the theme offers it, else its default).
+    /// The active theme's layout (the user's pick, else the theme's default).
     pub layout: RwSignal<&'static layouts::LayoutDef>,
 }
 
@@ -180,15 +182,23 @@ fn url_choice() -> (Option<String>, Option<String>) {
     (get("theme"), get("layout"))
 }
 
-fn stored_layouts() -> std::collections::BTreeMap<String, String> {
-    storage::get_json(LAYOUT_KEY).unwrap_or_default()
+/// The layout the user picked for every theme; `None` is each theme's own default. Earlier versions
+/// kept one per theme (`OLD_LAYOUT_KEY`): the one in use with `theme_id` carries over.
+fn stored_layout(theme_id: &str) -> Option<String> {
+    let picked = storage::get(LAYOUT_KEY).unwrap_or_else(|| {
+        let old: std::collections::BTreeMap<String, String> =
+            storage::get_json(OLD_LAYOUT_KEY).unwrap_or_default();
+        let id = old.get(theme_id).cloned().unwrap_or_default();
+        storage::set(LAYOUT_KEY, &id);
+        id
+    });
+    Some(picked).filter(|l| !l.is_empty())
 }
 
-/// The layout for a theme id, from the stored per-theme choice.
+/// The layout shown with a theme: the user's pick, else the theme's default.
 pub fn layout_for(theme_id: &str) -> &'static layouts::LayoutDef {
     let def = themes::find_theme(theme_id);
-    let stored = stored_layouts();
-    layouts::pick(def.look.layouts, stored.get(def.id).map(String::as_str))
+    layouts::pick(def.look.layouts, stored_layout(def.id).as_deref())
 }
 
 impl ThemeStore {
@@ -205,11 +215,8 @@ impl ThemeStore {
             storage::set_json(KEY, &choice);
         }
         if let Some(l) = q_layout {
-            let theme = themes::find_theme(&choice.id);
             if layouts::find_layout(&l).is_some() {
-                let mut stored = stored_layouts();
-                stored.insert(theme.id.to_owned(), l);
-                storage::set_json(LAYOUT_KEY, &stored);
+                storage::set(LAYOUT_KEY, &l);
             }
         }
         apply(&choice);
@@ -287,24 +294,21 @@ impl ThemeStore {
         mine.push(spec);
         storage::set_json(USER_LAYOUTS_KEY, &arranged);
         storage::set_json(USER_THEMES_KEY, &mine);
-        // The theme opens in its own layout, not the one picked for an earlier version of it.
-        let mut stored = stored_layouts();
-        if stored.remove(&id).is_some() {
-            storage::set_json(LAYOUT_KEY, &stored);
-        }
+        // The theme opens in its own layout.
+        storage::set(LAYOUT_KEY, "");
         self.refresh_catalog();
         self.pick(&id);
         Ok(label)
     }
 
     /// Keeps a layout as one of the user's, replacing the one with its id, and switches the
-    /// active theme to it. Returns its label.
+    /// app to it. Returns its label.
     pub fn save_user_layout(&self, spec: LayoutSpec) -> Result<String, String> {
         let (id, label) = (user_id(&spec.id), spec.label.trim().to_owned());
         let arranged = merged_layouts(vec![spec])?;
         storage::set_json(USER_LAYOUTS_KEY, &arranged);
         self.refresh_catalog();
-        self.set_layout(&id);
+        self.set_layout(Some(&id));
         Ok(label)
     }
 
@@ -332,31 +336,27 @@ impl ThemeStore {
         self.refresh_catalog();
     }
 
-    /// Every layout, the active theme's own first. Tracks the choice and catalog.
+    /// Every layout. Tracks the catalog.
     pub fn layouts(&self) -> Vec<&'static layouts::LayoutDef> {
         self.catalog.track();
-        let id = self.choice.with(|c| c.id.clone());
-        let own = themes::find_theme(&id).look.layouts;
-        let rest = layouts::all()
-            .into_iter()
-            .filter(|l| !own.contains(&l.id))
-            .collect::<Vec<_>>();
-        own.iter()
-            .filter_map(|l| layouts::find_layout(l))
-            .chain(rest)
-            .collect()
+        layouts::all()
     }
 
-    /// Switches the active theme's layout and remembers it for that theme.
-    pub fn set_layout(&self, layout_id: &str) {
-        let theme = themes::find_theme(&self.choice.with_untracked(|c| c.id.clone()));
-        if layouts::find_layout(layout_id).is_none() {
+    /// The layout the user picked for every theme, while it exists. Tracks the layout and catalog.
+    pub fn picked_layout(&self) -> Option<&'static layouts::LayoutDef> {
+        self.catalog.track();
+        self.layout.track();
+        let id = self.choice.with(|c| c.id.clone());
+        layouts::find_layout(&stored_layout(&id)?)
+    }
+
+    /// Uses a layout with every theme; `None` goes back to each theme's own.
+    pub fn set_layout(&self, layout_id: Option<&str>) {
+        if layout_id.is_some_and(|l| layouts::find_layout(l).is_none()) {
             return;
         }
-        let mut stored = stored_layouts();
-        stored.insert(theme.id.to_owned(), layout_id.to_owned());
-        storage::set_json(LAYOUT_KEY, &stored);
-        let layout = layout_for(theme.id);
+        storage::set(LAYOUT_KEY, layout_id.unwrap_or_default());
+        let layout = layout_for(&self.choice.with_untracked(|c| c.id.clone()));
         apply_layout(layout);
         self.layout.set(layout);
     }
@@ -488,6 +488,14 @@ pub fn apply_layout(l: &layouts::LayoutDef) {
         ("aside", if l.aside { "on" } else { "off" }),
         ("aside-place", l.aside_place.as_str()),
         ("surface", l.surface.as_str()),
+        (
+            "pages",
+            if l.centred_pages() {
+                "centred"
+            } else {
+                "start"
+            },
+        ),
         ("rail", if l.rail_w < 56 { "slim" } else { "wide" }),
         ("col-search", if l.column_search { "on" } else { "off" }),
         ("list", if l.quiet_list() { "quiet" } else { "full" }),
@@ -506,6 +514,10 @@ pub fn apply_layout(l: &layouts::LayoutDef) {
     let _ = style.set_property("--tl-w", &tl);
     let _ = style.set_property("--tl-gutter", &px(l.gutter));
     let _ = style.set_property("--aside-w", &px(l.aside_w));
+    let _ = style.remove_property("--composer-w");
+    for (k, v) in pane_sizes::vars(l) {
+        let _ = style.set_property(k, &v);
+    }
 }
 
 /// Writes the theme's non-colour tokens and raw CSS into one `<style>` at the end of `<head>`, so

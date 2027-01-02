@@ -56,6 +56,7 @@ import { chartsToImages, stackImages } from "./chart-image.mjs";
 import { mergedInto, mergedLabel, versionField } from "./merged.mjs";
 import { findRun, github, tracker } from "./ci-card.mjs";
 import { addRefs, isCleanup, planCleanup, runCleanup, takeOpen } from "./autoclean.mjs";
+import { joinedReplies, joinNote } from "./batch.mjs";
 import { answerItem, askQuestion, cardFor, prompts, relayItem, whoOf } from "./relay.mjs";
 import {
   classify,
@@ -1015,6 +1016,22 @@ async function setReact(channelId, msgId, kind) {
   return m;
 }
 
+// Joined replies show one status, on the latest: it takes over whatever the earlier ones had reached.
+async function moveReact(channelId, from, to, fallback) {
+  let kind = fallback;
+  for (const id of from) {
+    const m = await setReact(channelId, id, "clear").catch(() => null);
+    const mine = m?.reactions?.find((r) => r.me)?.emoji.name;
+    const was = Object.keys(REACTS).find((k) => REACTS[k] === mine);
+    if (was && was !== "eyes" && was !== "done" && was !== "error") kind = was;
+  }
+  await setReact(channelId, to, kind);
+  mutate((s) => {
+    s.kinds = { ...s.kinds, [to]: { kind, channelId } };
+    for (const id of from) if (s.kinds[id]) s.kinds[id] = { kind: "clear", channelId };
+  });
+}
+
 function mark(msgId, status, note) {
   const ok = ["done", "skip", "in-progress", "needs-user"];
   if (!ok.includes(status)) throw new Error(`status must be one of ${ok.join(", ")}`);
@@ -1717,7 +1734,11 @@ async function dispatchPass(dry, sweep) {
   }
   // Render every job first, then send one message per live owner, so its threads' news arrive together.
   const entries = [...jobs];
-  for (const [, j] of entries) j.parts = await parts(j, state);
+  const now = loadState(); // an agent may have answered since this pass began
+  for (const [, j] of entries) {
+    j.joined = joinedReplies(now, j.replies, j.owner);
+    j.parts = await parts(j, state);
+  }
   const relay = await relays();
   const owners = new Map();
   await Promise.all(
@@ -1752,7 +1773,11 @@ async function dispatchPass(dry, sweep) {
         const busy = live === "running" || live === "initializing";
         await Promise.all(
           j.heads.map((h) =>
-            busy ? seen(h.channel, h.id) : setReact(h.channel, h.id, "thinking"),
+            j.joined.length
+              ? moveReact(h.channel, j.joined, h.id, busy ? "eyes" : "thinking")
+              : busy
+                ? seen(h.channel, h.id)
+                : setReact(h.channel, h.id, "thinking"),
           ),
         ).catch((e) => console.error(`${key}: react: ${e.message}`));
         await answerCards(state, j).catch((e) =>
@@ -1772,8 +1797,8 @@ async function dispatchPass(dry, sweep) {
       );
       await supersedeAsks(j).catch(() => {});
       commit(j, agent.id);
-      await Promise.all(j.heads.map((h) => setReact(h.channel, h.id, "thinking"))).catch((e) =>
-        console.error(`${key}: thinking react failed: ${e.message}`),
+      await Promise.all(j.heads.map((h) => moveReact(h.channel, j.joined, h.id, "thinking"))).catch(
+        (e) => console.error(`${key}: thinking react failed: ${e.message}`),
       );
       await answerCards(state, j).catch((e) => console.error(`${key}: answer card: ${e.message}`));
       return `spawned ${agent.id} (${key})`;
@@ -1836,6 +1861,7 @@ async function parts(j, state) {
   for (const m of j.posts) await add("post", m);
   for (const m of j.context) await add("context", m, { context: true });
   for (const [rootId, m] of j.replies) await add("reply", m, { rootId });
+  if (j.joined?.length) out.at(-1).lines.push(`  ${joinNote(j.joined)}`);
   // An answer click knows only the username; borrow the id when that person also wrote in this job.
   const ids = new Map(
     [...j.posts, ...j.context, ...j.replies.map(([, m]) => m)].map((m) => [
@@ -1958,6 +1984,15 @@ function commit(j, agentId) {
       if (!cur || BigInt(m.id) > BigInt(cur))
         s.ledger[rootId] = { ...s.ledger[rootId], threadCursor: m.id };
     }
+    // Replies read as part of a later one need no answer of their own.
+    for (const id of j.joined ?? [])
+      if (!s.ledger[id]?.status)
+        s.ledger[id] = {
+          ...s.ledger[id],
+          status: "skip",
+          note: `read with ${j.replies.at(-1)[1].id}`,
+          at: new Date().toISOString(),
+        };
     for (const a of j.answers) if (s.asks?.[a.askId]) s.asks[a.askId].answered = true;
     // What `triage` acts on by default: this job's thread and its latest message (the one with the react).
     const root = j.roots[0] ?? j.posts.at(-1)?.id;

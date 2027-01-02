@@ -64,7 +64,7 @@ textarea {
 }
 .t-label {
   font-family: var(--font-label);
-  font-size: calc(var(--label-size) * var(--text-scale));
+  font-size: max(10.5px, calc(var(--label-size) * var(--text-scale)));
   font-weight: var(--label-weight);
   letter-spacing: var(--label-tracking);
   color: var(--faint);

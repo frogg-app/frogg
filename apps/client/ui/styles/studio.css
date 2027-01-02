@@ -214,6 +214,47 @@
   }
 }
 
+/* ---- The layout row in Settings: the one in use, and its tiles ---- */
+.layout-now {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 10px 5px 5px;
+  border: var(--bw) solid var(--line2);
+  border-radius: var(--r-button);
+  background: var(--raise);
+  color: var(--text);
+  font-size: calc(13px * var(--text-scale));
+}
+.layout-now:hover {
+  background: var(--wash2);
+}
+.layout-now .ld {
+  flex: none;
+  width: 112px;
+  margin: -21px -28px;
+  transform: scale(0.5);
+}
+.layout-now-chev {
+  display: inline-flex;
+  transition: transform calc(var(--dur-short, 140ms) * var(--motion)) var(--ease);
+}
+.layout-now-chev.up {
+  transform: rotate(180deg);
+}
+.layout-cards {
+  grid-template-columns: repeat(auto-fill, minmax(138px, 1fr));
+  border-bottom: var(--bw) solid var(--line);
+}
+.layout-tile {
+  padding: 8px;
+}
+.theme-card-layout {
+  margin-top: auto;
+  padding-top: 2px;
+  color: var(--muted);
+}
+
 /* ---- Layout cards: each layout drawn from its own values ---- */
 .layout-card-wrap {
   position: relative;

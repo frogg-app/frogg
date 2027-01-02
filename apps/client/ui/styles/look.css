@@ -218,7 +218,7 @@
 
 /* ================= Shell layouts (data-layout / data-nav / data-sessions) ================= */
 /* Slim icon rail (data-rail="slim"): narrower, square soft items, no glide bar. */
-:root[data-rail="slim"] .rail-slot,
+:root[data-rail="slim"] .rail-slot:not(.pinned),
 :root[data-rail="slim"] .rail:not(.open) {
   width: var(--rail-w);
 }
@@ -266,7 +266,7 @@
   text-align: left;
 }
 .col-search-k {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
 }
 
 /* Column foot: the shared status line restacked, then Settings. */
@@ -404,7 +404,7 @@
   white-space: nowrap;
 }
 .snav-badge {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
 }
 .snav-more {
@@ -413,6 +413,24 @@
 .snav-h {
   padding: 18px 10px 4px;
   color: var(--faint);
+}
+
+/* Shorter windows: the tools take less of the column, which leaves more of the list. */
+@media (max-height: 1000px) {
+  .snav {
+    padding-top: 8px;
+  }
+  .snav-top {
+    padding-bottom: 6px;
+  }
+  .snav-new,
+  .snav-row {
+    padding-block: 4px;
+    font-size: calc(13.5px * var(--text-scale));
+  }
+  .snav-h {
+    padding-top: 10px;
+  }
 }
 
 /* ================= Session header (data-header) ================= */
@@ -558,7 +576,7 @@
 }
 /* grouped: small group headings, a search line and the keys footer. */
 :root[data-menu="grouped"] .select-menu .opt-head {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   text-transform: none;
   letter-spacing: 0;
   padding: 8px 8px 4px;
@@ -581,6 +599,7 @@
 /* ================= Split layout: right pane (data-aside="on") ================= */
 .aside {
   width: var(--aside-w);
+  max-width: calc(100% - 360px);
   flex: none;
   min-height: 0;
   display: flex;
@@ -663,9 +682,18 @@
 }
 .main-split.stacked > .aside {
   width: auto;
-  height: min(var(--aside-w), 45%);
+  height: min(var(--aside-w), calc(100% - 240px));
+  max-width: none;
   border-left: 0;
   border-top: var(--bw) solid var(--line);
+}
+/* The stacked pane is shorter than the branch and commit boxes: they scroll away with the files. */
+.main-split.stacked .aside-body > .panel:has(> .pn-commit) {
+  overflow-y: auto;
+}
+.main-split.stacked .aside-body > .panel:has(> .pn-commit) > .panel-scroll {
+  flex: none;
+  overflow: visible;
 }
 
 /* ================= Tools along the top, dock, tool menu (data-nav) ================= */
@@ -704,6 +732,10 @@
   position: absolute;
   top: -6px;
   left: 12px;
+}
+/* Beside a name the badge needs room of its own. */
+.nv-item.named:has(.badge) {
+  gap: 12px;
 }
 .nv-sep {
   flex: none;
@@ -766,6 +798,31 @@
   border: var(--bw) solid var(--line2);
   border-radius: var(--r-dock, 14px);
   box-shadow: 0 6px 22px color-mix(in srgb, var(--shadow) 30%, transparent);
+}
+/* The dock's list: a floating sidebar with the dock's corners (shell/float_list.rs). */
+.side.drawer.float {
+  top: 12px;
+  bottom: 12px;
+  left: 12px;
+  width: min(var(--side-w), calc(100% - 24px));
+  border: var(--bw) solid var(--line2);
+  border-radius: calc(var(--r-dock, 14px) + 4px);
+  background: var(--raise);
+  box-shadow: 0 14px 44px color-mix(in srgb, var(--shadow) 42%, transparent);
+}
+/* Where it stays, the page sits beside it. */
+.drawer-host.beside {
+  background: var(--bg2);
+}
+.drawer-host.beside > .main-split {
+  margin-left: calc(var(--side-w) + 24px);
+}
+:root[data-side="right"] .drawer-host.beside > .main-split {
+  margin: 0 calc(var(--side-w) + 24px) 0 0;
+}
+:root[data-side="right"] .side.drawer.float {
+  left: auto;
+  right: 12px;
 }
 .nv-dock .nv-item {
   height: 36px;
@@ -923,6 +980,18 @@
   flex-direction: row-reverse;
 }
 
+/* ================= Centred pages (data-pages="centred") ================= */
+:root[data-pages="centred"]
+  .root:not(.phone)
+  :is(.set-body, .host-detail-in, .inbox-body, .pn-md, .pl-detail) {
+  width: 100%;
+  margin-inline: auto;
+}
+/* Settings' tabs, where they aren't over a side column too. */
+:root[data-pages="centred"] .root:not(.phone) .main .set-tabs {
+  justify-content: center;
+}
+
 /* ================= Islands (data-surface="islands") ================= */
 :root[data-surface="islands"] .root:not(.phone) {
   --isle: var(--bw) solid var(--line);
@@ -931,6 +1000,13 @@
 }
 :root[data-surface="islands"] .root:not(.phone) :is(.set-frame-row, .main-split, .drawer-host) {
   gap: 10px;
+}
+/* The handle sits in the gap between two cards and adds none. */
+:root[data-surface="islands"] .root:not(.phone) .sizer:not(.chat-edge) {
+  margin: 0 -10px 0 -9px;
+}
+:root[data-surface="islands"] .root:not(.phone) .sizer.upright {
+  margin: -9px 0 -10px;
 }
 :root[data-surface="islands"] .root:not(.phone) .shell-row {
   padding: 10px;

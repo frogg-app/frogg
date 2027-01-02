@@ -138,9 +138,9 @@ not as a square inset shadow.
 ## Layouts
 
 A layout is a registered unit, separate from palette and tokens: an id, a label, a description
-and where the slots go. Every theme works with every layout; `look.layouts` names the ones listed first for a theme, its
-default at the front. The user switches between them in Settings → Appearance → Layout and the choice is kept per
-theme (`frogg.next.layouts`).
+and where the slots go. Every theme works with every layout; the first of `look.layouts`
+is the one a theme opens in. In Settings → Appearance the user keeps that (Theme's own) or picks one layout,
+which then stays whatever the theme (`frogg.next.layout`; empty is Theme's own).
 
 Slots are the shared panels: `nav` (tool switcher), `sessions` (sessions list), `panels` (the
 other tools' panels), `header`, `timeline`, `composer`, `status` and `usage` (the usage meter). A layout only arranges them;
@@ -169,7 +169,7 @@ On `<html>`: `data-layout`, `data-nav` (`rail` | `sidebar` | `top` | `dock` | `p
 `data-composer` (`docked` | `floating` | `inline`), `data-usage` (`header` | `composer`); widths as `--rail-w`, `--side-w`, `--tl-w`
 (timeline column, gutters included) and `--tl-gutter`. A layout may also move the phone, docked
 and desktop breakpoints (default 700, 900, 1100 px). Phones always use the tab layout.
-Style by these values, not by `data-layout`: a custom layout has an id of its own. Derived for that:
+Style by these values, not by `data-layout`: a custom layout has an id of its own. Derived for that: `data-pages` (`centred` | `start`, where Settings and other fixed-width pages sit),
 `data-rail` (`slim` | `wide`), `data-col-search` and `data-list` (`quiet` | `full`).
 
 What each value mounts:
@@ -257,6 +257,8 @@ A plugin with the `ui.contribute` capability declares themes in its manifest:
 ```
 
 - The full id is `<pluginId>.<id>`; scope CSS with it.
+- Two themes of one owner with the ids `x` (dark) and `x-light` (light) show as one card in Settings,
+  under the dark one's label.
 - `extends` names a built-in theme; anything a theme leaves out comes from it (default
   `material` or `material-light` by `scheme`). Its CSS is inherited only when `extends` is set and the theme brings none.
 - `colors`, `tokens`, `syntax`, `terminal`: string maps. Keys match `[A-Za-z0-9_.-]`, values may

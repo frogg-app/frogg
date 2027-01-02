@@ -82,7 +82,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   line-height: 1;
   white-space: nowrap;
 }
@@ -90,7 +90,7 @@
   color: var(--faint);
   text-transform: uppercase;
   letter-spacing: 0.4px;
-  font-size: calc(9.5px * var(--text-scale));
+  font-size: max(10.5px, calc(9.5px * var(--text-scale)));
 }
 .um-pct {
   color: var(--muted);
@@ -157,7 +157,7 @@
 }
 
 .um-cost {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--muted);
   padding-left: 8px;
   border-left: var(--bw) solid var(--line);
@@ -223,7 +223,7 @@
   height: 5px;
 }
 .um-row-note {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
 }
 .um-stats {
@@ -238,7 +238,7 @@
   gap: 2px;
 }
 .um-stat-label {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
 }
 .um-stat-v {
@@ -275,7 +275,7 @@
   gap: 2px;
   align-self: flex-start;
   margin-top: 6px;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--cyan2);
 }
 .um-link:hover {

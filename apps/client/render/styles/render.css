@@ -257,7 +257,7 @@
 .fr-md code {
   font-family: var(--font-mono, monospace);
   font-size: 12.5px;
-  color: var(--cyan2, #b0c9ff);
+  color: color-mix(in srgb, var(--cyan2, #b0c9ff) 90%, var(--text, currentColor));
   background: color-mix(in srgb, var(--cyan2, #b0c9ff) 8%, transparent);
   padding: 0 3px;
 }
@@ -675,10 +675,10 @@
   border-radius: 2px;
 }
 .fr-diff-line.add .fr-diff-word {
-  background: color-mix(in srgb, var(--mint, #8fcf96) 28%, transparent);
+  background: color-mix(in srgb, var(--mint, #8fcf96) 14%, transparent);
 }
 .fr-diff-line.remove .fr-diff-word {
-  background: color-mix(in srgb, var(--coral, #f07178) 30%, transparent);
+  background: color-mix(in srgb, var(--coral, #f07178) 13%, transparent);
 }
 .fr-diff-row {
   display: flex;

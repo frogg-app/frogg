@@ -1,6 +1,6 @@
 //! The rail (ui-next `Rail.tsx`, the polish bar): a 58px icon column that widens to 212px on
 //! hover intent (140ms) or keyboard focus, floating over the content with a shadow; pinned it
-//! takes the full width in flow. After a pick it folds away until the pointer leaves or rests
+//! takes the full width in flow, and in icon-only mode it never widens. After a pick it folds away until the pointer leaves or rests
 //! on another item. One 2px indicator glides between items.
 
 use std::time::Duration;
@@ -10,6 +10,7 @@ use leptos::prelude::*;
 
 use super::tools::{badge, shown_groups, ToolMeta};
 use crate::components::{Ico, Icon, Logo};
+use crate::state::prefs::RailMode;
 use crate::state::Tool;
 
 const OPEN_DELAY: u64 = 140;
@@ -133,10 +134,22 @@ impl RailCtl {
 pub fn Rail() -> impl IntoView {
     let app = crate::state::get();
     let ctl = RailCtl::new();
-    let pinned = Memo::new(move |_| app.prefs.rail_pinned());
-    let open = Memo::new(move |_| {
-        pinned.get() || ((ctl.hover.get() || ctl.focus.get()) && !ctl.suppressed.get())
+    let mode = Memo::new(move |_| app.prefs.rail_mode());
+    let pinned = Memo::new(move |_| mode.get() == RailMode::Open);
+    let open = Memo::new(move |_| match mode.get() {
+        RailMode::Open => true,
+        RailMode::Icons => false,
+        RailMode::Hover => (ctl.hover.get() || ctl.focus.get()) && !ctl.suppressed.get(),
     });
+    // The names the icon-only rail doesn't write out.
+    let tip = move |name: String| (mode.get() == RailMode::Icons).then_some(name);
+    let pin_label = move || {
+        crate::i18n::t(match mode.get().next() {
+            RailMode::Open => "rail.keep_open",
+            RailMode::Icons => "rail.icons_only",
+            RailMode::Hover => "rail.on_hover",
+        })
+    };
     let groups = Memo::new(move |_| {
         shown_groups(&app).map(|g| g.into_iter().map(|t| t.id).collect::<Vec<_>>())
     });
@@ -167,8 +180,10 @@ pub fn Rail() -> impl IntoView {
 
     let pick = move |id: Tool| {
         app.ui.pick_tool(id);
+        // A wait started by hovering would open the rail again over the list just picked.
+        RailCtl::bump(ctl.dwell_gen);
         ctl.picked.set_value(Some(id));
-        if !app.prefs.rail_pinned() {
+        if !pinned.get_untracked() {
             ctl.fold();
         } else {
             ctl.suppressed.set(true);
@@ -177,9 +192,9 @@ pub fn Rail() -> impl IntoView {
     };
     let report_open = RwSignal::new(false);
     let toggle_pin = move |_| {
-        let next = !app.prefs.rail_pinned();
-        app.prefs.set("railPinned", next);
-        if !next {
+        let next = mode.get_untracked().next();
+        app.prefs.set_rail_mode(next);
+        if next != RailMode::Open {
             ctl.fold();
         }
     };
@@ -192,7 +207,8 @@ pub fn Rail() -> impl IntoView {
                 <button
                     class="ri-press"
                     aria-label=move || super::tools::name(id)
-                    aria-selected=move || on.get().to_string()
+                    title=move || tip(super::tools::name(id).to_string())
+                    aria-current=move || on.get().then_some("page")
                     on:click=move |_| pick(id)
                     on:pointerenter=move |_| ctl.item_hover(id)
                     on:focus=move |ev| ctl.item_focus(ev)
@@ -260,6 +276,7 @@ pub fn Rail() -> impl IntoView {
                     <button
                         class="ri-press rail-pin rail-report"
                         aria-label="Report a problem"
+                        title=move || tip("Report a problem".to_owned())
                         on:click=move |_| report_open.set(true)
                     >
                         <span class="ri-icon">
@@ -271,7 +288,8 @@ pub fn Rail() -> impl IntoView {
                 <super::bug_report::BugReportSheet open=report_open />
                 <button
                     class="ri-press rail-pin"
-                    aria-label=move || crate::i18n::t(if pinned.get() { "rail.collapse" } else { "rail.keep_open" })
+                    aria-label=pin_label
+                    title=move || tip(pin_label().to_string())
                     on:click=toggle_pin
                 >
                     <span class="ri-icon">
@@ -281,7 +299,7 @@ pub fn Rail() -> impl IntoView {
                         />
                     </span>
                     <span class="rail-pin-t" class:shown=move || open.get()>
-                        {move || crate::i18n::t(if pinned.get() { "rail.collapse" } else { "rail.keep_open" })}
+                        {pin_label}
                     </span>
                 </button>
             </div>

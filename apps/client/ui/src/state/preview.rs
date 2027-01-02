@@ -260,6 +260,47 @@ fn seed(app: AppState) {
     }
     app.ui.tool.set(Tool::Sessions);
     app.ui.select(Some("s1".into()));
+    changes();
+}
+
+/// The changes beside or under the conversation, in layouts that have that pane.
+fn changes() {
+    let line = |kind: &str, content: &str| json!({ "type": kind, "content": content });
+    let files = json!([
+        { "path": "src/gateway/limit.ts", "additions": 5, "deletions": 1, "hunks": [{
+            "oldStart": 1, "oldCount": 3, "newStart": 1, "newCount": 7, "lines": [
+                line("context", "import { redis } from \"../redis\";"),
+                line("context", ""),
+                line("remove", "export const limit = null;"),
+                line("add", "export const limit = slidingWindow({"),
+                line("add", "  store: redis,"),
+                line("add", "  max: 100, // per key"),
+                line("add", "  windowMs: 60_000,"),
+                line("add", "});"),
+            ] }] },
+        { "path": "src/gateway/auth.ts", "additions": 2, "deletions": 1, "hunks": [{
+            "oldStart": 18, "oldCount": 3, "newStart": 18, "newCount": 4, "lines": [
+                line("context", "  const key = await findKey(req);"),
+                line("remove", "  return next();"),
+                line("add", "  const wait = await limit.take(key.id);"),
+                line("add", "  return wait ? tooMany(wait) : next();"),
+                line("context", "}"),
+            ] }] },
+        { "path": "test/gateway/limit.test.ts", "isNew": true, "additions": 4, "deletions": 0, "hunks": [{
+            "oldStart": 0, "oldCount": 0, "newStart": 1, "newCount": 4, "lines": [
+                line("add", "test(\"the 101st request waits\", async () => {"),
+                line("add", "  await send(100);"),
+                line("add", "  expect((await send(1)).status).toBe(429);"),
+                line("add", "});"),
+            ] }] },
+    ]);
+    let s = super::scm::store();
+    s.cwd.set(Some("/home/you/orchard".into()));
+    s.status.set(
+        serde_json::from_value(json!({ "isGit": true, "currentBranch": "main", "isDirty": true }))
+            .ok(),
+    );
+    s.files.set(serde_json::from_value(files).ok());
 }
 
 fn post(report: &Report) {
@@ -272,6 +313,21 @@ fn post(report: &Report) {
         return;
     };
     let _ = parent.post_message(&text.into(), &origin);
+}
+
+/// A theme that extends its own id is that built-in one as it is, so what Settings says about it
+/// holds here too. Any other is a draft.
+fn display(app: AppState, theme: ThemeSpec) {
+    let Some(def) = crate::theme::THEMES
+        .iter()
+        .find(|t| t.id == theme.id && theme.extends.as_deref() == Some(t.id))
+    else {
+        let _ = app.theme.save_user_theme(theme);
+        return;
+    };
+    app.theme.pick(def.id);
+    app.theme
+        .set_layout(theme.layouts.first().map(String::as_str));
 }
 
 fn listen(app: AppState) {
@@ -288,7 +344,7 @@ fn listen(app: AppState) {
                 .as_string()
                 .and_then(|t| serde_json::from_str::<Show>(&t).ok());
             let Some(show) = show else { return };
-            let _ = app.theme.save_user_theme(show.theme);
+            display(app, show.theme);
             // Once it is laid out.
             set_timeout(
                 || post(&Report { found: inspect() }),

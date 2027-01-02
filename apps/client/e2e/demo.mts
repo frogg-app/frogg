@@ -306,6 +306,7 @@ async function seed(pairUrl: string) {
     })) as Record<string, string>;
     // Visitors pick their own theme and layout (Settings, or ?theme= / ?layout=).
     delete store["frogg.next.theme"];
+    delete store["frogg.next.layout"];
     delete store["frogg.next.layouts"];
     writeFileSync(seedFile, JSON.stringify({ id: String(Date.now()), store }));
     log(`seeded ${Object.keys(store).length} storage keys`);

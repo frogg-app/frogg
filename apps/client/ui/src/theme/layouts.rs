@@ -296,10 +296,10 @@ pub const DOCK: LayoutDef = LayoutDef {
     id: "dock",
     label: "Dock",
     description:
-        "Tools in a floating dock at the bottom, the list in a drawer, a centred conversation.",
+        "Tools in a floating dock at the bottom, the list in a floating sidebar, a centred conversation.",
     nav: Nav::Dock,
     sessions: SessionsPlace::Overlay,
-    column_w: 320,
+    column_w: 340,
     status_in_column: true,
     ..SIDEBAR
 };
@@ -531,6 +531,14 @@ impl LayoutDef {
     /// Session rows drop their chrome where the column is meant to recede.
     pub fn quiet_list(&self) -> bool {
         self.column_search || matches!(self.nav, Nav::Sidebar | Nav::Dock)
+    }
+
+    /// Settings and other fixed-width pages sit in the middle where no column beside them sets
+    /// their left edge, or where the conversation is centred too.
+    pub fn centred_pages(&self) -> bool {
+        self.header == Header::Centered
+            || self.sessions != SessionsPlace::Column
+            || self.nav == Nav::Top
     }
 
     /// Settles what the values leave open: a shown rail or pane has a size, and a pane beside the

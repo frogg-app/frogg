@@ -510,6 +510,10 @@ pub fn Chat(
             <div class="chat-main" class:hidden=move || work.detail.with(Option::is_some)>
                 <subwork::SubWorkStrip work=work />
                 <div class="chat-scroll-wrap">
+                {(!phone).then(|| view! {
+                    <crate::shell::sizer::Sizer pane=crate::theme::pane_sizes::Pane::Chat start=true />
+                    <crate::shell::sizer::Sizer pane=crate::theme::pane_sizes::Pane::Chat />
+                })}
                 <div class="chat-scroll" node_ref=scroller on:scroll=on_scroll>
                     <div class="chat-body" on:click=lightbox::on_image_click>
                         <Show when=can_show_earlier.clone()>

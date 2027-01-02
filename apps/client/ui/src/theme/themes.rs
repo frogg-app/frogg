@@ -134,7 +134,7 @@ pub const GRAPHITE: ThemeDef = ThemeDef {
     label_tint: None,
     syntax: &[
         ("keyword", "#c792ea"),
-        ("comment", "#6c757d"),
+        ("comment", "#8e959b"),
         ("string", "#c3e88d"),
         ("number", "#f78c6c"),
         ("literal", "#f78c6c"),
@@ -229,7 +229,7 @@ pub const GRAPHITE_LIGHT: ThemeDef = ThemeDef {
     ]),
     syntax: &[
         ("keyword", "#7a3cb8"),
-        ("comment", "#5f6873"),
+        ("comment", "#5b646e"),
         ("string", "#1b6b33"),
         ("number", "#9a4a00"),
         ("literal", "#9a4a00"),
@@ -427,7 +427,7 @@ pub const MATERIAL: ThemeDef = ThemeDef {
     label_tint: None,
     syntax: &[
         ("keyword", "#c2a5e6"),
-        ("comment", "#7c8088"),
+        ("comment", "#93979e"),
         ("string", "#a8d4a2"),
         ("number", "#e3a679"),
         ("literal", "#e3a679"),
@@ -567,7 +567,7 @@ pub const BLUE_TECH: ThemeDef = ThemeDef {
     label_tint: None,
     syntax: &[
         ("keyword", "#8b7cf6"),
-        ("comment", "#5f6b6e"),
+        ("comment", "#7f898b"),
         ("string", "#7fe3b2"),
         ("number", "#f5b84a"),
         ("literal", "#f5b84a"),
@@ -1036,6 +1036,7 @@ const MIDNIGHT_LOOK: Look = Look {
     },
     density: Density::Comfortable,
     layouts: &[
+        super::layouts::ISLANDS.id,
         super::layouts::SIDEBAR.id,
         super::layouts::CLASSIC.id,
         super::layouts::SPLIT.id,
@@ -1083,7 +1084,7 @@ pub const MIDNIGHT: ThemeDef = ThemeDef {
     label_tint: None,
     syntax: &[
         ("keyword", "#c2a5ff"),
-        ("comment", "#6f6f8c"),
+        ("comment", "#86869e"),
         ("string", "#a5e0b5"),
         ("number", "#f5b97f"),
         ("literal", "#f5b97f"),
@@ -1142,6 +1143,7 @@ const FOREST_LOOK: Look = Look {
     },
     density: Density::Comfortable,
     layouts: &[
+        super::layouts::TOPBAR.id,
         super::layouts::CLASSIC.id,
         super::layouts::RAIL.id,
         super::layouts::SPLIT.id,
@@ -1190,7 +1192,7 @@ pub const FOREST: ThemeDef = ThemeDef {
     label_tint: None,
     syntax: &[
         ("keyword", "#d6a8e0"),
-        ("comment", "#6b7a70"),
+        ("comment", "#7e8b83"),
         ("string", "#b5d88a"),
         ("number", "#e8a87a"),
         ("literal", "#e8a87a"),
@@ -1253,6 +1255,7 @@ const DAWN_LOOK: Look = Look {
     },
     density: Density::Comfortable,
     layouts: &[
+        super::layouts::DOCK.id,
         super::layouts::SIDEBAR.id,
         super::layouts::CLASSIC.id,
         super::layouts::SPLIT.id,
@@ -1329,7 +1332,12 @@ const PHOSPHOR_LOOK: Look = Look {
         ..Components::BRACKET
     },
     density: Density::Compact,
-    ..Look::BRACKET
+    layouts: &[
+        super::layouts::WORKBENCH.id,
+        super::layouts::CLASSIC.id,
+        super::layouts::SPLIT.id,
+        super::layouts::FOCUS.id,
+    ],
 };
 
 /// Amber-on-black terminal: everything in the code face.
@@ -1364,7 +1372,7 @@ pub const PHOSPHOR: ThemeDef = ThemeDef {
     label_tint: None,
     syntax: &[
         ("keyword", "#ffb000"),
-        ("comment", "#7a6d55"),
+        ("comment", "#918672"),
         ("string", "#c5d86d"),
         ("number", "#ff8f3f"),
         ("literal", "#ff8f3f"),
@@ -1600,6 +1608,19 @@ pub fn find_theme(id: &str) -> &'static ThemeDef {
 thread_local! {
     /// Themes contributed at runtime (plugins), keyed by id; registration order is kept.
     static EXTRA: std::cell::RefCell<Vec<(&'static ThemeDef, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The same theme for the other scheme: `x` and `x-light`, one dark and one light.
+pub fn counterpart(id: &str) -> Option<&'static ThemeDef> {
+    let all = all();
+    let me = all.iter().find(|t| t.id == id)?;
+    let other = match id.strip_suffix("-light") {
+        Some(dark) => dark.to_owned(),
+        None => format!("{id}-light"),
+    };
+    all.iter()
+        .copied()
+        .find(|t| t.id == other && t.scheme != me.scheme)
 }
 
 /// Built-ins, then registered themes.
@@ -2127,6 +2148,19 @@ mod tests {
     }
 
     #[test]
+    fn dark_and_light_versions_find_each_other() {
+        let other = |id: &str| counterpart(id).map(|t| t.id);
+        for id in ["material", "graphite", "clean", "claude"] {
+            let light = format!("{id}-light");
+            assert_eq!(other(id), Some(light.as_str()));
+            assert_eq!(other(&light), Some(id));
+        }
+        for id in ["midnight", "dawn", "blue-tech", "nope"] {
+            assert_eq!(other(id), None);
+        }
+    }
+
+    #[test]
     fn contributed_look_validates_against_the_enums() {
         let spec: ThemeSpec = serde_json::from_value(serde_json::json!({
             "id": "slate",
@@ -2175,6 +2209,10 @@ mod tests {
         for t in [GRAPHITE, GRAPHITE_LIGHT, MATERIAL_LIGHT, BLUE_TECH] {
             assert_eq!(t.look.layouts[0], "classic", "{}", t.id);
         }
+        assert_eq!(MIDNIGHT.look.layouts[0], "islands");
+        assert_eq!(FOREST.look.layouts[0], "topbar");
+        assert_eq!(DAWN.look.layouts[0], "dock");
+        assert_eq!(PHOSPHOR.look.layouts[0], "workbench");
     }
 
     #[test]

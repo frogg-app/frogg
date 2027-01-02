@@ -9,7 +9,7 @@
 }
 .pn-sub {
   padding: 0 16px 4px;
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
   white-space: nowrap;
   overflow: hidden;
@@ -27,7 +27,7 @@
   padding: 8px 16px;
   color: var(--faint);
   font-family: var(--font-label);
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   letter-spacing: 0.12em;
   text-transform: var(--label-transform);
 }
@@ -88,13 +88,15 @@
   color: var(--cyan2);
 }
 .pn-row-meta {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .pn-hover {
+  min-width: 24px;
+  min-height: 24px;
   opacity: 0;
   transition: opacity calc(var(--dur-short, 120ms) * var(--motion)) var(--ease-std, ease-out);
 }
@@ -224,7 +226,7 @@
   background: var(--raise);
   padding: 4px 8px;
   max-width: 320px;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -272,7 +274,7 @@
   color: var(--cyan2);
 }
 .pn-root-branch {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
   white-space: nowrap;
   overflow: hidden;
@@ -347,7 +349,7 @@
   color: var(--cyan2);
 }
 .pn-mark {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   width: 12px;
   text-align: right;
 }
@@ -417,7 +419,7 @@
   flex-direction: column;
 }
 .pn-crumbs {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
 }
 .pn-viewer-title-row {
@@ -434,7 +436,7 @@
 }
 .pn-viewer-size {
   margin-left: 8px;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
 }
 .pn-viewer-body {
   flex: 1;
@@ -482,7 +484,7 @@
   padding: 4px 16px;
   border-bottom: var(--bw) solid var(--line);
   color: var(--faint);
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   flex: none;
 }
 .pn-pdf-bar .icon-btn {
@@ -593,7 +595,7 @@
   flex-wrap: wrap;
   column-gap: 10px;
   margin: 6px 0 0 22px;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--muted);
 }
 .pn-sync {
@@ -646,11 +648,11 @@
 }
 .pn-letter {
   width: 14px;
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   flex: none;
 }
 .pn-stat {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
 }
 .pn-line {
   display: flex;
@@ -668,7 +670,7 @@
   background: var(--wash);
 }
 .pn-sha {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   flex: none;
 }
 .pn-line-text {
@@ -680,7 +682,7 @@
   text-overflow: ellipsis;
 }
 .pn-when {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
   max-width: 90px;
   white-space: nowrap;
@@ -698,7 +700,7 @@
 }
 .pn-diff-meta {
   margin-top: 4px;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
 }
 .pn-diff .detail-empty .seg {
@@ -751,12 +753,12 @@
   align-items: center;
   gap: 8px;
   padding: 0 14px 8px;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
 }
 .pn-link {
   color: var(--cyan2);
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
 }
 .pn-link:hover {
   text-decoration: underline;
@@ -828,7 +830,7 @@
   flex-wrap: wrap;
   gap: 4px;
   padding-left: 14px;
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
 }
 .pn-card-claim {
@@ -836,11 +838,11 @@
   align-items: center;
   gap: 5px;
   padding-left: 14px;
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
 }
 .pn-card-note {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--muted);
   padding-left: 14px;
   white-space: nowrap;
@@ -981,7 +983,7 @@
 .pn-hit-sub {
   display: block;
   margin: 3px 0 0 17px;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
   white-space: nowrap;
   overflow: hidden;
@@ -1015,7 +1017,7 @@
   padding: 0 12px 16px;
 }
 .pn-small {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
 }
 .pn-usage-cards {
   display: grid;
@@ -1048,7 +1050,7 @@
   font-size: calc(14px * var(--text-scale));
 }
 .pn-pill {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   padding: 2px 7px;
   color: var(--violet);
   background: color-mix(in srgb, var(--violet) 12%, transparent);
@@ -1094,7 +1096,7 @@
   transition: none;
 }
 .pn-meter-detail {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
 }
 .pn-balance {
@@ -1103,11 +1105,11 @@
   font-size: calc(12.5px * var(--text-scale));
 }
 .pn-source {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
 }
 .pn-stale {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--amber);
 }
 @media (prefers-reduced-motion: reduce) {
@@ -1170,7 +1172,7 @@
   line-height: 19px;
 }
 .pn-badge {
-  font-size: calc(10px * var(--text-scale));
+  font-size: max(10.5px, calc(10px * var(--text-scale)));
   padding: 2px 6px;
   letter-spacing: 0.06em;
 }
@@ -1197,7 +1199,7 @@
   display: flex;
   gap: 12px;
   padding: 0 16px 6px;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
 }
 .pn-run {
   align-items: flex-start;
@@ -1774,7 +1776,7 @@
   white-space: nowrap;
 }
 .tb-nav-count {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
 }
 .tb-nav-row.on .tb-nav-count {
@@ -1873,7 +1875,7 @@
   white-space: nowrap;
 }
 .tb-col-count {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--muted);
   padding: 1px 6px;
   background: var(--wash2);
@@ -2037,7 +2039,7 @@ body.dragging-tk * {
   height: 18px;
   padding: 0 7px;
   gap: 4px;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2050,7 +2052,7 @@ body.dragging-tk * {
   align-items: center;
   height: 18px;
   padding: 0 7px;
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   font-weight: var(--fw-strong);
   border-radius: var(--r-chip);
   white-space: nowrap;
@@ -2068,7 +2070,7 @@ body.dragging-tk * {
   align-items: center;
   gap: 3px;
   color: var(--faint);
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
 }
 .tb-card-foot {
   display: flex;
@@ -2085,7 +2087,7 @@ body.dragging-tk * {
   align-items: center;
   justify-content: center;
   border-radius: 50%;
-  font-size: calc(10px * var(--text-scale));
+  font-size: max(10.5px, calc(10px * var(--text-scale)));
   font-weight: var(--fw-strong);
   color: var(--on-accent);
   background: var(--violet);
@@ -2130,7 +2132,7 @@ body.dragging-tk * {
   color: var(--faint);
 }
 .tb-when {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
   flex: none;
 }
@@ -2150,7 +2152,7 @@ body.dragging-tk * {
   font-size: calc(13px * var(--text-scale));
 }
 .tb-quick-hint {
-  font-size: calc(10px * var(--text-scale));
+  font-size: max(10.5px, calc(10px * var(--text-scale)));
   color: var(--faint);
 }
 
@@ -2312,7 +2314,7 @@ body.dragging-tk * {
   background: var(--line2);
 }
 .tb-tl-at {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
 }
 .tb-danger {

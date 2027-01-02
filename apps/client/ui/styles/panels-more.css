@@ -35,7 +35,7 @@
 }
 .pn-hit-dir {
   margin-left: auto;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -94,7 +94,7 @@
 }
 .pn-view-loading {
   padding: 4px 24px;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
 }
 .pn-md {
   width: 100%;
@@ -137,13 +137,13 @@
   padding: 5px 16px;
   border-top: var(--bw) solid var(--line);
   background: var(--bg);
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   flex: none;
 }
 .pn-mode-chip {
   padding: 1px 6px;
   border-radius: 4px;
-  font-size: calc(10px * var(--text-scale));
+  font-size: max(10.5px, calc(10px * var(--text-scale)));
   letter-spacing: 0.08em;
   color: var(--faint);
   background: var(--panel);
@@ -569,7 +569,7 @@
   grid-template-columns: auto minmax(0, 1fr);
   align-items: baseline;
   gap: 4px 8px;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
 }
 .pn-meter[data-tone="good"] {
   --pn-meter-c: var(--mint);
@@ -853,7 +853,7 @@
   align-items: center;
   gap: 6px;
   padding: 0 16px 4px;
-  font-size: calc(10px * var(--text-scale));
+  font-size: max(10.5px, calc(10px * var(--text-scale)));
   color: var(--faint);
 }
 .pn-graph-legend .pn-gnode {
@@ -877,13 +877,13 @@
   min-height: 22px;
 }
 .pn-cline .pn-sha {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
 }
 .pn-cline .dim {
   color: var(--muted);
 }
 .pn-cauthor {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
   max-width: 90px;
   white-space: nowrap;
@@ -1048,7 +1048,7 @@
   }
 }
 .pn-ci-pct {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--muted);
   min-width: 32px;
   text-align: right;
@@ -1083,7 +1083,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
   flex: none;
 }
@@ -1124,7 +1124,7 @@
   min-width: 0;
 }
 .pn-job-sub {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
   padding-left: 16px;
 }
@@ -1178,7 +1178,7 @@
   color: var(--faint);
 }
 .pn-merge-note {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--mint);
 }
 
@@ -1277,7 +1277,7 @@
   margin-bottom: 4px;
 }
 .pn-flow-cmd {
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--cyan2);
   white-space: nowrap;
   overflow: hidden;
@@ -1286,7 +1286,7 @@
 .pn-legend {
   display: flex;
   gap: 14px;
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
   margin: 4px 0;
 }
@@ -1329,7 +1329,7 @@
 }
 .pn-stream-foot {
   padding: 16px;
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
 }
 
@@ -1436,7 +1436,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
 }
 .pl-ico {
@@ -1479,7 +1479,7 @@
   display: none;
 }
 .pl-chip {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   padding: 2px 7px;
   color: var(--muted);
   background: var(--wash2);
@@ -1616,7 +1616,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
 }
 .pl-crumb-back {

@@ -12,11 +12,13 @@ use super::navs::{Dock, SessionTabs, ToolSwitch, TopNav};
 use super::phone_tabs::PhoneTabs;
 use super::rail::Rail;
 use super::side_nav::{Aside, AsideReturn, ColumnFoot, ColumnSearch, DrawerToggle, SideNav};
+use super::sizer::Sizer;
 use super::status_bar::StatusBar;
 use super::tools::meta;
 use crate::state::{AppState, Tool};
 use crate::theme::layout::FormFactor;
 use crate::theme::layouts::Frame;
+use crate::theme::pane_sizes::Pane;
 use crate::views::{self, panels as p};
 
 fn side_panel(tool: Tool) -> AnyView {
@@ -369,6 +371,13 @@ pub fn Shell() -> impl IntoView {
     let phone = Memo::new(move |_| ff.get() == FormFactor::Phone);
     let fold = ui.column_folded;
     let frame = Memo::new(move |_| Frame::of(app.theme.layout.get(), docked.get() && !fold.get()));
+    // The dock's floating list: whether it shows, and whether it stays. It stays where it is the way
+    // around the page (Settings, Files, changes); over a conversation it comes and goes.
+    let floating = Memo::new(move |_| {
+        let stays = docked.get() && !tool.get().is_chat_tool() && in_plugin.with(Option::is_none);
+        (stays || ui.list_open.get()).then_some(stays)
+    });
+    let empty = Memo::new(move |_| !has_detail(app));
     // A tool this host or device stops offering (Companion gated off, terminals merged into
     // Sessions) falls back to Sessions rather than leaving a dead pane.
     Effect::new(move |_| {
@@ -433,7 +442,7 @@ pub fn Shell() -> impl IntoView {
                             {f.tabs.then(|| view! { <SessionTabs /> })}
                             {inner}
                         </div>
-                        {move || (f.aside && chatting.get()).then(|| view! { <Aside /> })}
+                        {move || (f.aside && chatting.get()).then(|| view! { <Sizer pane=Pane::Aside /> <Aside /> })}
                     </div>
                 }
             };
@@ -473,6 +482,7 @@ pub fn Shell() -> impl IntoView {
                                             <div class="side" class:tablet=tablet class:hidden=side_hidden aria-hidden=move || side_hidden().to_string()>
                                                 {parts(f, view! { <div class="side-in">{side}</div> }.into_any())}
                                             </div>
+                                            {move || (!side_hidden()).then(|| view! { <Sizer pane=Pane::List /> })}
                                             {main(f, detail.into_any())}
                                         </div>
                                     </div>
@@ -482,18 +492,26 @@ pub fn Shell() -> impl IntoView {
                                 // Not docked (portrait tablet, a focus layout, a folded sidebar):
                                 // the column slides over the main pane as a drawer.
                                 let inner = view! {
-                                    {(!f.rail && !f.tabs).then(|| view! { <DrawerToggle /> })}
+                                    {(!f.rail && !f.tabs && !f.dock).then(|| view! { <DrawerToggle /> })}
                                     {detail}
                                 };
                                 view! {
-                                    <div class="fill row rel drawer-host">
+                                    <div class="fill row rel drawer-host" class:beside=move || f.dock && floating.get() == Some(true)>
                                         {main(f, inner.into_any())}
                                         {move || {
+                                            if f.dock {
+                                                // Floats over the page, which stays clear behind it.
+                                                return floating.get().map(|stays| view! {
+                                                    <super::float_list::FloatList stays=stays empty=empty>
+                                                        {parts(f, side.into_any())}
+                                                    </super::float_list::FloatList>
+                                                }.into_any());
+                                            }
                                             let has = has_detail(app);
                                             (ui.list_open.get() || !has).then(|| view! {
                                                 {has.then(|| view! { <div class="scrim m-fade-in" on:click=move |_| ui.list_open.set(false)></div> })}
                                                 <div class="side drawer">{parts(f, side().into_any())}</div>
-                                            })
+                                            }.into_any())
                                         }}
                                     </div>
                                 }

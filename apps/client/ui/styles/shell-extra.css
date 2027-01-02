@@ -173,7 +173,7 @@
 }
 .proj-path {
   margin-top: 2px;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
   direction: rtl;
   text-align: left;
@@ -231,7 +231,7 @@
   align-items: center;
   gap: 4px;
   padding: 0 5px;
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--cyan2);
   border: var(--bw) solid var(--line2);
 }
@@ -270,7 +270,7 @@
   padding: 14px 16px 6px;
 }
 .toast-log-count {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
 }
 .toast-log-link {
@@ -312,7 +312,7 @@
   text-overflow: ellipsis;
 }
 .toast-log-when {
-  font-size: calc(10.5px * var(--text-scale));
+  font-size: max(10.5px, calc(10.5px * var(--text-scale)));
   color: var(--faint);
 }
 .toast-log-detail {
@@ -321,7 +321,7 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
   margin: 3px 0 0 15px;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
 }
 

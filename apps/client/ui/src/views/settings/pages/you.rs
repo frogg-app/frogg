@@ -6,8 +6,8 @@ use serde_json::{json, Value};
 
 use crate::components::{Button, ButtonKind, Ico, Icon, Seg, Select, SelectOption};
 use crate::state::look;
-use crate::theme::themes::{find_theme, is_hex, OVERRIDABLE};
-use crate::theme::{resolve, ThemeChoice};
+use crate::theme::themes::{counterpart, find_theme, is_hex, OVERRIDABLE};
+use crate::theme::{resolve, ThemeChoice, ThemeDef};
 use crate::views::settings::kit::*;
 
 pub fn token_hint(key: &str) -> &'static str {
@@ -37,7 +37,6 @@ pub fn Appearance() -> impl IntoView {
     let prefs = app.prefs;
     view! {
         <ThemeSettings />
-        <LayoutSettings />
         <SessionListSettings />
         <Section title="Look and feel">
             <Row label="Density" hint="Row height and padding in lists and panels">
@@ -155,49 +154,118 @@ fn SessionListSettings() -> impl IntoView {
     }
 }
 
-/// Every layout as a small drawing of itself, the active theme's own first. The choice is kept
-/// per theme.
+/// Changes the theme or layout and stays at the same place on the page: another layout builds the
+/// shell, this page included, anew.
+fn in_place(change: impl FnOnce()) {
+    let scroller = || document().query_selector(".set-scroll").ok().flatten();
+    let was = scroller().map_or(0, |e| e.scroll_top());
+    change();
+    request_animation_frame(move || {
+        if let Some(e) = scroller() {
+            e.set_scroll_top(was);
+        }
+    });
+}
+
+thread_local! {
+    /// Whether the layout tiles are out; kept here as picking one builds the page anew.
+    static LAYOUTS_OPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Layout rows on screen: none a moment after one went means the page was left.
+    static LAYOUT_ROWS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The layout row under Theme: the one in use, opening to a tile for each. The first follows the
+/// theme; any other stays whatever the theme.
 #[component]
-fn LayoutSettings() -> impl IntoView {
+fn LayoutRow() -> impl IntoView {
     let theme = crate::state::get().theme;
-    let mine = format!("{}.", crate::theme::themes::USER_OWNER);
-    let mine = StoredValue::new(mine);
-    view! {
-        <Section title="Layout">
-            <div class="theme-cards layout-cards" role="radiogroup" aria-label="Layout">
-                {move || theme.layouts().into_iter().map(|l| {
-                    let id = l.id;
-                    let on = move || theme.layout.get().id == id;
-                    view! {
-                        <div class="layout-card-wrap">
-                            <button
-                                class="theme-card"
-                                class:on=on
-                                role="radio"
-                                aria-checked=move || on().to_string()
-                                on:click=move |_| theme.set_layout(id)
-                            >
-                                <LayoutDrawing layout=l />
-                                <span class="theme-card-text">
-                                    <span class="theme-card-t">{l.label}</span>
-                                    {move || on().then(|| view! { <Icon ico=Ico::Check size=13.0 class="cyan2" /> })}
-                                </span>
-                                <span class="theme-card-d">{l.description}</span>
-                            </button>
-                            {mine.with_value(|m| id.starts_with(m)).then(|| view! {
-                                <button
-                                    class="icon-btn danger layout-card-x"
-                                    aria-label=format!("Remove {}", l.label)
-                                    on:click=move |_| theme.remove_user_layout(id)
-                                >
-                                    <Icon ico=Ico::Trash2 size=13.0 />
-                                </button>
-                            })}
-                        </div>
-                    }
-                }).collect_view()}
+    let open = RwSignal::new(LAYOUTS_OPEN.get());
+    LAYOUT_ROWS.set(LAYOUT_ROWS.get() + 1);
+    on_cleanup(|| {
+        LAYOUT_ROWS.set(LAYOUT_ROWS.get().saturating_sub(1));
+        let left = || {
+            if LAYOUT_ROWS.get() == 0 {
+                LAYOUTS_OPEN.set(false);
+            }
+        };
+        set_timeout(left, std::time::Duration::from_millis(200));
+    });
+    let picked = Memo::new(move |_| theme.picked_layout().map(|l| l.id));
+    let own = Memo::new(move |_| {
+        theme.catalog.track();
+        let id = theme.choice.with(|c| c.id.clone());
+        crate::theme::layouts::pick(find_theme(&id).look.layouts, None).id
+    });
+    let def = |id: &str| crate::theme::layouts::find_layout(id);
+    let hint = Signal::derive(move || {
+        Some(match picked.get() {
+            Some(_) => "Used with every theme".to_owned(),
+            None => "Each theme opens in its own".to_owned(),
+        })
+    });
+    let tile = move |value: Option<&'static str>, l: &'static crate::theme::layouts::LayoutDef| {
+        let on = move || picked.get() == value;
+        let (label, about) = match value {
+            Some(_) => (l.label, l.description.to_owned()),
+            None => (
+                "Theme's own",
+                format!("Follows the theme: {} here.", l.label),
+            ),
+        };
+        let mine =
+            value.filter(|id| id.starts_with(&format!("{}.", crate::theme::themes::USER_OWNER)));
+        view! {
+            <div class="layout-card-wrap">
+                <button
+                    class="theme-card layout-tile"
+                    class:on=on
+                    role="radio"
+                    aria-checked=move || on().to_string()
+                    title=about
+                    on:click=move |_| in_place(|| theme.set_layout(value))
+                >
+                    <LayoutDrawing layout=l />
+                    <span class="theme-card-text">
+                        <span class="theme-card-t">{label}</span>
+                        {move || on().then(|| view! { <Icon ico=Ico::Check size=13.0 class="cyan2" /> })}
+                    </span>
+                </button>
+                {mine.map(|id| view! {
+                    <button
+                        class="icon-btn danger layout-card-x"
+                        aria-label=format!("Remove {}", l.label)
+                        on:click=move |_| theme.remove_user_layout(id)
+                    >
+                        <Icon ico=Ico::Trash2 size=13.0 />
+                    </button>
+                })}
             </div>
-        </Section>
+        }
+    };
+    view! {
+        <Row label="Layout" hint=hint>
+            <button
+                class="layout-now"
+                aria-expanded=move || open.get().to_string()
+                on:click=move |_| {
+                    open.update(|o| *o = !*o);
+                    LAYOUTS_OPEN.set(open.get_untracked());
+                }
+            >
+                {move || view! { <LayoutDrawing layout=theme.layout.get() /> }}
+                <span>{move || match picked.get() {
+                    Some(_) => theme.layout.get().label.to_owned(),
+                    None => format!("Theme's own ({})", theme.layout.get().label),
+                }}</span>
+                <span class="layout-now-chev" class:up=move || open.get()><Icon ico=Ico::ChevronDown size=14.0 /></span>
+            </button>
+        </Row>
+        <Show when=move || open.get()>
+            <div class="theme-cards layout-cards m-enter" role="radiogroup" aria-label="Layout">
+                {move || def(own.get()).map(|l| tile(None, l))}
+                {move || theme.layouts().into_iter().map(|l| tile(Some(l.id), l)).collect_view()}
+            </div>
+        </Show>
     }
 }
 
@@ -254,6 +322,7 @@ fn syntax_options(theme: crate::theme::ThemeStore) -> Vec<SelectOption> {
 #[component]
 fn RailItems() -> impl IntoView {
     use crate::shell::tools::{arrange, hideable, move_in_order, GROUP_NAMES};
+    use crate::state::prefs::RailMode;
     let prefs = crate::state::get().prefs;
     let order = move || prefs.get::<Vec<String>>("railOrder");
     let hidden = move || prefs.get::<Vec<String>>("railHidden");
@@ -275,6 +344,13 @@ fn RailItems() -> impl IntoView {
     };
     view! {
         <Section title="Rail">
+            <Row label="Names" hint="Icons only keeps the rail narrow and shows each name as a tooltip">
+                <Seg
+                    options=opts(&[("hover", "On hover"), ("open", "Always"), ("icons", "Icons only")])
+                    value=Signal::derive(move || prefs.rail_mode().id().to_owned())
+                    on_change=Callback::new(move |v: String| prefs.set_rail_mode(RailMode::from_id(&v)))
+                />
+            </Row>
             {move || {
                 let groups = arrange(&order(), &[]);
                 let h = hidden();
@@ -325,6 +401,46 @@ fn RailItems() -> impl IntoView {
     }
 }
 
+/// A theme drawn small, in its own colours: custom properties the `.mini*` rules read instead of
+/// the active theme's.
+#[component]
+fn Mini(def: &'static ThemeDef) -> impl IntoView {
+    let p = resolve(&ThemeChoice {
+        id: def.id.to_owned(),
+        ..Default::default()
+    });
+    let find = |pairs: crate::theme::themes::Pairs, k: &str| {
+        pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| *v)
+    };
+    let kw = find(def.syntax, "keyword").unwrap_or_else(|| p.get("violet"));
+    let square = find(def.tokens, "r-card").unwrap_or("0px") == "0px";
+    let (r, ri) = if square {
+        ("0px", "0px")
+    } else {
+        ("8px", "2px")
+    };
+    let mut style = format!("--m-kw:{kw};--m-r:{r};--m-ri:{ri}");
+    for k in [
+        "bg", "bg2", "line", "panel", "text", "muted", "faint", "cyan", "mint", "amber", "coral",
+    ] {
+        style.push_str(&format!(";--m-{k}:{}", p.get(k)));
+    }
+    view! {
+        <span class="mini" style=style>
+            <span class="mini-rail"><i></i><i></i><i></i></span>
+            <span class="mini-body">
+                <i class="mini-line"></i>
+                <i class="mini-line"></i>
+                <span class="mini-panel">
+                    <i class="mini-line"></i>
+                    <i class="mini-line"></i>
+                </span>
+                <span class="mini-foot"><i></i><i></i><i></i></span>
+            </span>
+        </span>
+    }
+}
+
 /// Theme cards and per-token overrides. Themes switch live here (ui-next reloads).
 #[component]
 fn ThemeSettings() -> impl IntoView {
@@ -337,7 +453,34 @@ fn ThemeSettings() -> impl IntoView {
             id
         }
     });
-    let pick = move |id: &'static str| theme.pick(id);
+    let pick = move |id: &'static str| in_place(|| theme.pick(id));
+    // Which themes are listed. It follows the theme in use, and takes that theme along when it
+    // has a version for the other scheme.
+    let scheme = RwSignal::new(theme.choice.with_untracked(|c| find_theme(&c.id).scheme));
+    Effect::new(move |_| scheme.set(theme.scheme()));
+    let set_scheme = move |v: String| {
+        let v = if v == "light" { "light" } else { "dark" };
+        scheme.set(v);
+        let now = current.get_untracked();
+        if find_theme(&now).scheme != v {
+            if let Some(t) = counterpart(&now) {
+                in_place(|| theme.pick(t.id));
+            }
+        }
+    };
+    let only = Signal::derive(move || {
+        let t = find_theme(&current.get());
+        Some(if t.scheme == scheme.get() {
+            "Lists the themes that have it".to_owned()
+        } else {
+            format!(
+                "{} is {} only. Pick a {} theme to switch",
+                t.label,
+                t.scheme,
+                scheme.get()
+            )
+        })
+    });
     let count = Memo::new(move |_| {
         theme
             .choice
@@ -353,25 +496,35 @@ fn ThemeSettings() -> impl IntoView {
                     on_press=Callback::new(move |_| crate::views::settings::studio::open())
                 />
             </Row>
-            <div class="theme-cards">
+            <Row label="Dark or light" hint=only>
+                <Seg
+                    options=opts(&[("dark", "Dark"), ("light", "Light")])
+                    value=Signal::derive(move || scheme.get().to_owned())
+                    on_change=Callback::new(set_scheme)
+                />
+            </Row>
+            <LayoutRow />
+            <div class="theme-cards" role="radiogroup" aria-label="Theme">
                 {move || theme
                     .list()
                     .into_iter()
+                    .filter(|t| t.scheme == scheme.get())
                     .map(|t| {
                         let id = t.id;
-                        let p = resolve(&ThemeChoice { id: id.to_owned(), ..Default::default() });
-                        let c = |k: &str| p.get(k).to_owned();
-                        let kw = t.syntax.iter().find(|(k, _)| *k == "keyword").map(|(_, v)| v.to_string()).unwrap_or_else(|| c("violet"));
-                        let tok = |k: &str, d: &str| t.tokens.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()).unwrap_or_else(|| d.to_owned());
-                        let r = tok("r-card", "0px");
-                        // The card previews its own theme, so its colours are custom properties
-                        // read by the `.mini*` rules rather than the active theme's.
-                        let preview = format!(
-                            "--m-bg:{};--m-bg2:{};--m-line:{};--m-panel:{};--m-text:{};--m-muted:{};--m-faint:{};--m-cyan:{};--m-mint:{};--m-amber:{};--m-coral:{};--m-kw:{kw};--m-r:{};--m-ri:{}",
-                            c("bg"), c("bg2"), c("line"), c("panel"), c("text"), c("muted"), c("faint"), c("cyan"), c("mint"), c("amber"), c("coral"),
-                            if r == "0px" { "0px".to_owned() } else { "8px".to_owned() },
-                            if r == "0px" { "0px" } else { "2px" },
-                        );
+                        let other = counterpart(id);
+                        // A theme with both versions goes by its dark one's name.
+                        let label = other.filter(|o| o.scheme == "dark").map_or(t.label, |o| o.label);
+                        let (dark, light) = match other {
+                            Some(o) if t.scheme == "light" => (Some(o), Some(t)),
+                            Some(o) => (Some(t), Some(o)),
+                            None if t.scheme == "light" => (None, Some(t)),
+                            None => (Some(t), None),
+                        };
+                        let schemes = match (dark, light) {
+                            (Some(_), Some(_)) => "Dark and light",
+                            (None, _) => "Light only",
+                            _ => "Dark only",
+                        };
                         let on = move || current.get() == id;
                         view! {
                             <button
@@ -379,26 +532,25 @@ fn ThemeSettings() -> impl IntoView {
                                 class:on=on
                                 role="radio"
                                 aria-checked=move || on().to_string()
-                                aria-label=format!("{} theme", t.label)
+                                aria-label=format!("{label} theme, {}", schemes.to_lowercase())
                                 on:click=move |_| pick(id)
                             >
-                                <span class="mini" style=preview>
-                                    <span class="mini-rail"><i></i><i></i><i></i></span>
-                                    <span class="mini-body">
-                                        <i class="mini-line"></i>
-                                        <i class="mini-line"></i>
-                                        <span class="mini-panel">
-                                            <i class="mini-line"></i>
-                                            <i class="mini-line"></i>
-                                        </span>
-                                        <span class="mini-foot"><i></i><i></i><i></i></span>
-                                    </span>
+                                <span class="mini-pair">
+                                    <Mini def=dark.unwrap_or(t) />
+                                    {dark.and(light).map(|l| view! { <span class="mini-half"><Mini def=l /></span> })}
                                 </span>
                                 <span class="theme-card-text">
-                                    <span class="theme-card-t">{t.label}</span>
+                                    <span class="theme-card-t">{label}</span>
                                     {move || on().then(|| view! { <Icon ico=Ico::Check size=13.0 class="cyan2" /> })}
+                                    <span class="theme-card-schemes" title=schemes>
+                                        {light.map(|_| view! { <Icon ico=Ico::Sun size=13.0 /> })}
+                                        {dark.map(|_| view! { <Icon ico=Ico::Moon size=13.0 /> })}
+                                    </span>
                                 </span>
                                 <span class="theme-card-d">{t.description}</span>
+                                <span class="theme-card-d theme-card-layout">
+                                    {crate::theme::layouts::pick(t.look.layouts, None).label}" layout"
+                                </span>
                             </button>
                         }
                     })
@@ -944,6 +1096,7 @@ pub fn Notifications() -> impl IntoView {
                 <TextField
                     value=Signal::derive(move || prefs.text("quietFrom"))
                     on_change=Callback::new(move |v: String| prefs.set("quietFrom", v))
+                    label="Quiet hours from"
                     width=70.0
                     mono=true
                 />
@@ -951,6 +1104,7 @@ pub fn Notifications() -> impl IntoView {
                 <TextField
                     value=Signal::derive(move || prefs.text("quietTo"))
                     on_change=Callback::new(move |v: String| prefs.set("quietTo", v))
+                    label="Quiet hours to"
                     width=70.0
                     mono=true
                 />

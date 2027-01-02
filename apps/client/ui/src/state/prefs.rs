@@ -33,6 +33,44 @@ fn ch(inbox: bool, desktop: bool, sound: bool) -> Value {
     json!({ "inbox": inbox, "desktop": desktop, "sound": sound })
 }
 
+/// How the rail shows its names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RailMode {
+    /// It widens while pointed at.
+    Hover,
+    /// Always wide.
+    Open,
+    /// Never wide; each icon has its name as a tooltip.
+    Icons,
+}
+
+impl RailMode {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Hover => "hover",
+            Self::Open => "open",
+            Self::Icons => "icons",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Self {
+        match id {
+            "open" => Self::Open,
+            "icons" => Self::Icons,
+            _ => Self::Hover,
+        }
+    }
+
+    /// The one the rail's own button goes to.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Hover => Self::Open,
+            Self::Open => Self::Icons,
+            Self::Icons => Self::Hover,
+        }
+    }
+}
+
 /// `PREF_DEFAULTS` from prefs.ts.
 pub fn defaults() -> Map<String, Value> {
     let v = json!({
@@ -97,6 +135,7 @@ pub fn defaults() -> Map<String, Value> {
         "resumeCountdown": "reset",
         "staleCacheWarning": true,
         "railPinned": false,
+        "railIcons": false,
         "terminalListHidden": false,
         "terminalsAllHosts": true,
         "allHosts": false,
@@ -279,8 +318,19 @@ impl Prefs {
         }
     }
 
-    pub fn rail_pinned(&self) -> bool {
-        self.flag("railPinned")
+    pub fn rail_mode(&self) -> RailMode {
+        if self.flag("railIcons") {
+            RailMode::Icons
+        } else if self.flag("railPinned") {
+            RailMode::Open
+        } else {
+            RailMode::Hover
+        }
+    }
+
+    pub fn set_rail_mode(&self, mode: RailMode) {
+        self.set("railIcons", mode == RailMode::Icons);
+        self.set("railPinned", mode == RailMode::Open);
     }
 
     /// Toast time on screen in ms; 0 keeps toasts until dismissed.

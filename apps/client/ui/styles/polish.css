@@ -57,7 +57,7 @@
 }
 .tl-reply-acts .tl-msg-time {
   margin-right: 4px;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
 }
 /* Bracket themes (author head on): the buttons show while the reply is hovered or focused. */
@@ -176,7 +176,7 @@
 :root[data-col-search="on"] .proj-head .proj-name {
   font-family: var(--font-body);
   font-weight: 400;
-  font-size: calc(11px * var(--text-scale));
+  font-size: max(10.5px, calc(11px * var(--text-scale)));
   color: var(--faint);
 }
 :root[data-col-search="on"] .proj-head .group-count {
