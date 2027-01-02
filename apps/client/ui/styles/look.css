@@ -217,47 +217,30 @@
 }
 
 /* ================= Shell layouts (data-layout / data-nav / data-sessions) ================= */
-/* `classic` is the base shell.css; every other layout sizes the column from --side-w. */
-:root:not([data-layout="classic"]) .side,
-:root:not([data-layout="classic"]) .side.tablet {
-  width: var(--side-w);
-}
-:root:not([data-layout="classic"]) .side-in,
-:root:not([data-layout="classic"]) .side.tablet .side-in {
-  width: calc(var(--side-w) - var(--bw));
-}
-:root:not([data-layout="classic"]) .side.drawer {
-  width: var(--side-w);
-}
-:root:not([data-layout="classic"]) .side.drawer > .fill,
-:root:not([data-layout="classic"]) .side.drawer > .side-in {
-  min-height: 0;
-}
-
-/* Slim icon rail (data-layout="rail"): narrower, square soft items, no glide bar. */
-:root[data-layout="rail"] .rail-slot,
-:root[data-layout="rail"] .rail:not(.open) {
+/* Slim icon rail (data-rail="slim"): narrower, square soft items, no glide bar. */
+:root[data-rail="slim"] .rail-slot,
+:root[data-rail="slim"] .rail:not(.open) {
   width: var(--rail-w);
 }
-:root[data-layout="rail"] .rail {
+:root[data-rail="slim"] .rail {
   padding: 14px 9px 10px;
   background: var(--bg);
 }
-:root[data-layout="rail"] .rail-sep {
+:root[data-rail="slim"] .rail-sep {
   opacity: 0;
 }
-:root[data-layout="rail"] .rail-glide {
+:root[data-rail="slim"] .rail-glide {
   display: none;
 }
-:root[data-layout="rail"] .ri {
+:root[data-rail="slim"] .ri {
   border-radius: var(--r-row, 8px);
   --cut-bg: transparent;
 }
-:root[data-layout="rail"] .ri.on {
+:root[data-rail="slim"] .ri.on {
   --cut-bg: var(--wash2);
   background: var(--wash2);
 }
-:root[data-layout="rail"] .ri:not(.on) .ri-icon {
+:root[data-rail="slim"] .ri:not(.on) .ri-icon {
   color: var(--faint);
 }
 
@@ -660,4 +643,315 @@
 }
 .usage-slot:empty {
   display: none;
+}
+
+/* ================= Main pane, and the changes / terminals pane beside or under it ================= */
+.main-split {
+  display: flex;
+  flex-direction: row;
+  min-width: 0;
+  min-height: 0;
+}
+.main-split.stacked {
+  flex-direction: column;
+}
+.main-split > .main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.main-split.stacked > .aside {
+  width: auto;
+  height: min(var(--aside-w), 45%);
+  border-left: 0;
+  border-top: var(--bw) solid var(--line);
+}
+
+/* ================= Tools along the top, dock, tool menu (data-nav) ================= */
+.nv-item {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: var(--r-row, 6px);
+  color: var(--muted);
+  font-size: calc(13px * var(--text-scale));
+  white-space: nowrap;
+  transition:
+    background var(--dur-short, 120ms) var(--ease-std, ease),
+    color var(--dur-short, 120ms) var(--ease-std, ease);
+}
+.nv-item:hover {
+  background: var(--wash2);
+  color: var(--text);
+}
+.nv-item.on {
+  background: var(--cyan-wash2);
+  color: var(--cyan2);
+}
+.nv-ico {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+}
+.nv-ico .badge {
+  position: absolute;
+  top: -6px;
+  left: 12px;
+}
+.nv-sep {
+  flex: none;
+  align-self: center;
+  width: 1px;
+  height: 18px;
+  margin: 0 6px;
+  background: var(--line2);
+}
+.nv-top {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 46px;
+  padding: 0 10px;
+  background: var(--bg);
+  border-bottom: var(--bw) solid var(--line);
+}
+.nv-logo {
+  display: flex;
+  flex: none;
+  padding: 0 10px 0 4px;
+}
+.nv-scroll {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  /* Room for a badge, which the scroller would cut off. */
+  padding: 6px 0;
+}
+.nv-scroll::-webkit-scrollbar {
+  display: none;
+}
+/* Names go before any tool is pushed out of sight. */
+@media (max-width: 1420px) {
+  .nv-top .nv-item.named:not(.on) .nv-t {
+    display: none;
+  }
+}
+.nv-dock-slot {
+  flex: none;
+  display: flex;
+  justify-content: center;
+  padding: 0 12px 12px;
+  background: var(--bg2);
+}
+.nv-dock {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  padding: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  background: var(--raise);
+  border: var(--bw) solid var(--line2);
+  border-radius: var(--r-dock, 14px);
+  box-shadow: 0 6px 22px color-mix(in srgb, var(--shadow) 30%, transparent);
+}
+.nv-dock .nv-item {
+  height: 36px;
+  padding: 0 9px;
+  border-radius: var(--r-row, 9px);
+}
+.nv-new {
+  color: var(--cyan2);
+}
+.nv-switch {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 12px 10px 0;
+}
+.nv-switch-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+.nv-switch-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 6px 8px;
+  border-radius: var(--r-row, 6px);
+  color: var(--text);
+  font-size: calc(14px * var(--text-scale));
+  font-weight: 600;
+}
+.nv-switch-btn:hover {
+  background: var(--wash2);
+}
+.nv-switch-t {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nv-switch-menu {
+  width: 224px;
+  max-height: 70vh;
+  overflow-y: auto;
+}
+.nv-switch-g {
+  padding: 8px 10px 4px;
+  color: var(--faint);
+}
+.nv-switch-menu .menu-item.on {
+  color: var(--cyan2);
+}
+
+/* ================= Session tabs (data-sessions="tabs") ================= */
+.st {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 40px;
+  padding: 0 8px;
+  background: var(--bg);
+  border-bottom: var(--bw) solid var(--line);
+}
+.st-strip {
+  flex: 0 1 auto;
+  align-self: stretch;
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.st-strip::-webkit-scrollbar {
+  display: none;
+}
+.st-tab {
+  position: relative;
+  flex: 0 1 200px;
+  min-width: 110px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: var(--r-field, 6px) var(--r-field, 6px) 0 0;
+  color: var(--muted);
+  font-size: calc(12.5px * var(--text-scale));
+  text-align: left;
+  transition: background var(--dur-short, 120ms) var(--ease-std, ease);
+}
+.st-tab:hover {
+  background: var(--wash2);
+  color: var(--text);
+}
+.st-tab.on {
+  background: var(--bg2);
+  color: var(--text);
+}
+.st-tab.on::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 2px;
+  background: var(--accent-bar, var(--cyan));
+}
+.st-t {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ================= Right-hand side (data-side="right") ================= */
+:root[data-side="right"] :is(.shell-row, .set-frame-row) {
+  flex-direction: row-reverse;
+}
+:root[data-side="right"] .side {
+  border-right: 0;
+  border-left: var(--bw) solid var(--line);
+}
+:root[data-side="right"] .side.hidden {
+  border-left-width: 0;
+}
+:root[data-side="right"] .side.drawer {
+  left: auto;
+  right: 0;
+  animation-name: drawer-in-right;
+}
+@keyframes drawer-in-right {
+  0% {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+  100% {
+    transform: none;
+    opacity: 1;
+  }
+}
+:root[data-side="right"] .rail {
+  left: auto;
+  right: 0;
+  border-right: 0;
+  border-left: var(--bw) solid var(--line);
+}
+:root[data-side="right"] .rail.float {
+  border-left-color: var(--line2);
+  box-shadow: -10px 0 28px color-mix(in srgb, var(--shadow) 55%, transparent);
+}
+:root[data-side="right"] .aside {
+  border-left: 0;
+  border-right: var(--bw) solid var(--line);
+}
+:root[data-side="right"] .main-split:not(.stacked) {
+  flex-direction: row-reverse;
+}
+
+/* ================= Islands (data-surface="islands") ================= */
+:root[data-surface="islands"] .root:not(.phone) {
+  --isle: var(--bw) solid var(--line);
+  --isle-r: max(var(--r-card, 0px), 10px);
+  background: var(--bg);
+}
+:root[data-surface="islands"] .root:not(.phone) :is(.set-frame-row, .main-split, .drawer-host) {
+  gap: 10px;
+}
+:root[data-surface="islands"] .root:not(.phone) .shell-row {
+  padding: 10px;
+  gap: 10px;
+}
+:root[data-surface="islands"] .root:not(.phone) .rail {
+  border: var(--isle);
+  border-radius: var(--isle-r);
+  background: var(--bg2);
+}
+:root[data-surface="islands"] .root:not(.phone) :is(.side, .full, .main-split > .main, .aside) {
+  border: var(--isle);
+  border-radius: var(--isle-r);
+  overflow: hidden;
+}
+:root[data-surface="islands"] .root:not(.phone) .side.hidden {
+  border-width: 0;
+}
+:root[data-surface="islands"] .root:not(.phone) .side-in {
+  width: calc(var(--side-w) - 2 * var(--bw));
+}
+:root[data-surface="islands"] .nv-dock-slot {
+  background: var(--bg);
 }

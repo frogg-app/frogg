@@ -1,4 +1,5 @@
-//! How busy a worker's PC is, as it tells the hub. Shown to people only; nothing is decided by it.
+//! How busy a worker's PC is. The hub only shows it to people; the worker itself starts nothing while
+//! memory or the graphics card is too busy.
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -14,6 +15,11 @@ pub struct Usage {
 }
 
 impl Usage {
+    pub fn memory_percent(&self) -> Option<u8> {
+        let [used, all] = self.memory.filter(|m| m[1] > 0)?;
+        Some((u64::from(used) * 100 / u64::from(all)).min(100) as u8)
+    }
+
     /// From a worker, which may send anything.
     pub fn read(data: &[u8]) -> Option<Self> {
         let mut u: Self = serde_json::from_slice(data).ok()?;
@@ -29,6 +35,17 @@ impl Usage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_in_percent() {
+        let of = |memory| Usage {
+            memory,
+            ..Usage::default()
+        };
+        assert_eq!(of(Some([49_152, 65_536])).memory_percent(), Some(75));
+        assert_eq!(of(Some([1, 0])).memory_percent(), None);
+        assert_eq!(of(None).memory_percent(), None);
+    }
 
     #[test]
     fn nonsense_is_dropped() {

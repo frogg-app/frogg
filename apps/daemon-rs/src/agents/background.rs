@@ -22,6 +22,8 @@ pub(super) struct Work {
     subagents: BTreeSet<String>,
     /// Background shells and monitors of the live session.
     tasks: u64,
+    /// When the oldest of `tasks` started (ms), if the provider said.
+    tasks_since: Option<i64>,
     /// Agents it started that are working.
     children: BTreeSet<String>,
     /// The parent whose `children` this agent is in.
@@ -35,6 +37,7 @@ impl Work {
     pub(super) fn session_closed(&mut self) {
         self.subagents.clear();
         self.tasks = 0;
+        self.tasks_since = None;
     }
 }
 
@@ -101,11 +104,19 @@ impl Agent {
     /// `backgroundWork` in the snapshot.
     pub(super) fn background_work(&self) -> Value {
         let live = self.process_live;
-        json!({
+        let mut work = json!({
             "subagents": if live { self.work.subagents.len() } else { 0 },
             "tasks": if live { self.work.tasks } else { 0 },
             "agents": self.work.children.len(),
-        })
+        });
+        let since = self
+            .work
+            .tasks_since
+            .filter(|_| live && self.work.tasks > 0);
+        if let Some(at) = since {
+            work["tasksSince"] = json!(lifecycle::iso(at));
+        }
+        work
     }
 
     /// Refuses what would close a session that still runs something.
@@ -202,7 +213,11 @@ impl Hub {
             return self.change_work(state, id, Work::session_closed);
         }
         let count = event.get("count").and_then(Value::as_u64).unwrap_or(0);
-        self.change_work(state, id, |work| work.tasks = count);
+        let since = event.get("since").and_then(Value::as_i64);
+        self.change_work(state, id, |work| {
+            work.tasks = count;
+            work.tasks_since = since;
+        });
     }
 
     fn change_work(&self, state: &mut State, id: &str, change: impl FnOnce(&mut Work)) {

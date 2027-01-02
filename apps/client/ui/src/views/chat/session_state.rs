@@ -331,6 +331,16 @@ pub fn ends_at_clean_cut(entries: &[&Entry]) -> bool {
     false
 }
 
+/// Whether the last message already says `error`, as `[System Error] ...` or in the CLI's words.
+fn ends_with_error(entries: &[&Entry], error: &str) -> bool {
+    let error = error.trim();
+    let last = entries.last().filter(|e| e.kind() == "assistant_message");
+    let text = last
+        .and_then(|e| e.item.get("text"))
+        .and_then(Value::as_str);
+    !error.is_empty() && text.is_some_and(|t| t.contains(error))
+}
+
 /// Files the timeline's edit and write tool calls touched.
 pub fn edited_files<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> usize {
     let mut files = HashSet::new();
@@ -556,9 +566,12 @@ pub fn SessionState(
                 title: "Signed out of the provider".into(),
                 detail: err.unwrap_or_default(),
                 mono: true,
-                action: Some(("Sign in again".into(), sign_in)),
+                action: crate::state::guest::may_sign_in(&a.provider)
+                    .then(|| ("Sign in again".into(), sign_in)),
             });
         }
+        // The chat's last message is the error itself: once is enough.
+        let err = err.filter(|e| !rows.with(|r| with_settled(r, |r| ends_with_error(r, e))));
         Some(Card {
             kind: Kind::Failed,
             title: "Session failed".into(),
@@ -639,6 +652,21 @@ mod tests {
         assert_eq!(host_cuts(&now, &[s("b", None)]), (now.clone(), vec![]));
         let after = host_cuts(&now, &[s("a", None)]);
         assert_eq!(after, (HashMap::new(), vec!["a".to_owned()]));
+    }
+
+    #[test]
+    fn an_error_the_chat_already_says_is_found() {
+        let user = entry(json!({"type":"user_message","text":"No such model."}));
+        let own = entry(json!({"type":"assistant_message","text":"No such model.\n"}));
+        let system = entry(
+            json!({"type":"assistant_message","text":"[System Error] No such model.\n\ncode: 3"}),
+        );
+        for last in [&own, &system] {
+            assert!(ends_with_error(&[&user, last], "No such model."));
+        }
+        assert!(!ends_with_error(&[&own, &user], "No such model."));
+        assert!(!ends_with_error(&[&own], "Something else") && !ends_with_error(&[&own], ""));
+        assert!(!ends_with_error(&[], "No such model."));
     }
 
     #[test]

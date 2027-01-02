@@ -28,8 +28,9 @@ User preferences (font, density, motion) sit inline on `<html>` and win over the
 
 ## Layouts as slot maps
 
-Six layouts are registered (`LAYOUTS` in `layouts.rs`): `classic`, `sidebar`, `focus`, `rail`,
-`palette`, `split`. Every layout must mount every required slot: `nav`, `sessions`, `panels`,
+Thirteen layouts are built in (`LAYOUTS` in `layouts.rs`): `classic`, `sidebar`, `topbar`, `tabs`,
+`workbench`, `split`, `control`, `islands`, `dock`, `mirror`, `rail`, `focus` and `palette`.
+Plugins and users add more as a layout spec (below). Every layout must mount every required slot: `nav`, `sessions`, `panels`,
 `header`, `timeline`, `composer`, `status`, `usage` (`Slot::REQUIRED`, enforced by the test
 `every_layout_mounts_every_required_slot`). `split` adds an `aside`.
 
@@ -39,7 +40,7 @@ Six layouts are registered (`LAYOUTS` in `layouts.rs`): `classic`, `sidebar`, `f
 | **focus** ![focus](/docs/modular-ui/layout-focus.svg) | **rail** (Clean default) ![rail](/docs/modular-ui/layout-rail.svg) |
 | **palette** ![palette](/docs/modular-ui/layout-palette.svg) | **split** ![split](/docs/modular-ui/layout-split.svg) |
 
-Which theme offers which layout (default first):
+Every theme can use every layout. Which ones a theme lists first (default first):
 
 | Theme family | Layouts | Source |
 | --- | --- | --- |
@@ -83,8 +84,10 @@ menu and popover goes through `MenuList`/`MenuRow`, both model pickers through `
 | Density | ✅ | – | ✅ | – |
 | Raw CSS on the class contract | ✅ | – | ✅ (≤64 KB) | – |
 | Pick from registered layouts | ✅ | – | ✅ | – |
-| Define a new arrangement / slot | code change | ✅ (code) | ❌ | ❌ |
-| Slot widths, breakpoints, usage place | – | ✅ | ❌ | ❌ |
+| Define a new arrangement | – | ✅ | – | ✅ `layouts` |
+| Define a new slot | code change | code change | ❌ | ❌ |
+| Slot widths, usage place | – | ✅ | – | ✅ `layouts` |
+| Breakpoints | – | ✅ | ❌ | derived |
 | Command Center entries | – | – | – | ✅ `commands` |
 | Chat header ⋯ actions | – | – | – | ✅ `sessionActions` |
 | Composer toolbar buttons | – | – | – | ✅ `composerActions` |
@@ -97,14 +100,14 @@ menu and popover goes through `MenuList`/`MenuRow`, both model pickers through `
 
 ![Plugin flow](/docs/modular-ui/plugin.svg)
 
-1. **Manifest**: `contributes.{themes, commands, sessionActions, composerActions, panels, views, tabs, settings}`.
+1. **Manifest**: `contributes.{themes, layouts, commands, sessionActions, composerActions, panels, views, tabs, settings}`.
    `tabs` orders the plugin's page and groups its panels and commands into tabs
    (`ui/src/views/panels/plugin_tabs.rs`; format in `packages/plugin-api/README.md`).
 2. **Daemon validation**: zod schemas in `packages/protocol/src/plugins/manifest.ts`
    (`PluginThemeContributionSchema`: keys `[A-Za-z0-9_.-]`, values without `;{}<`, CSS ≤ 65536,
    ≤ 10 themes, ≤ 8 layouts; `views` need `ui.view` and a client entry).
 3. **Gating**: `PluginService.getContributions` (`packages/server/src/server/plugins/plugin-service.ts`)
-   only returns active plugins with a granted capability; themes only with `ui.contribute`.
+   only returns active plugins with a granted capability; themes and layouts only with `ui.contribute`.
 4. **Client registration**: on host online and every `plugins.changed` the client calls
    `plugins.get_contributions` (`ui/src/views/panels/plugins.rs::init_plugin_themes`):
    themes → `theme.set_contributed` (Settings → Theme, id `<pluginId>.<id>`);
@@ -137,13 +140,42 @@ Result: a light “Paper” theme in Settings with the rail layout as default; a
 item in each chat header ⋯ menu that calls RPC `acme.summarise` with `{ agentId, cwd }`; a
 “Sprint board” panel rendered from `panel.board.render` inside the Plugins panel.
 
+### Layouts from a plugin
+
+`contributes.layouts` (at most 10) declares arrangements. Everything but `id` and `label` is
+optional and comes from `extends`, a built-in layout:
+
+```json
+{
+  "contributes": {
+    "layouts": [{
+      "id": "desk", "label": "Desk", "extends": "tabs",
+      "nav": "dock", "aside": true, "asidePlace": "bottom", "columnWidth": 320
+    }],
+    "themes": [{ "id": "paper", "label": "Paper", "layouts": ["desk", "sidebar"] }]
+  }
+}
+```
+
+It is listed for every theme as `<pluginId>.desk`; the plugin's own themes name it by its own id.
+The fields and their values are in `apps/client/ui/styles/THEMING.md`. Any combination mounts every
+required slot, unknown values are ignored and sizes are held to usable ranges, so a layout can't
+hide part of the app.
+
+### Theme studio
+
+`ui/src/views/settings/studio` edits a draft (`ThemeSpec` plus an optional `LayoutSpec`) and posts
+it to a frame running the app with `?preview=theme` (`ui/src/state/preview.rs`): the real shell and
+components on sample data, with no connection and storage in memory. The frame reports whether the
+tools, sessions, message box and conversation are in reach; `ui/src/theme/checks.rs` judges
+contrast, for the studio and for the built-in themes' test. `studio/ai.rs` builds the assistant's
+prompt from the same enums the client parses.
+
 ## Gaps and next steps
 
 - **No slot mounting**: panels and views only open inside the Plugins panel
   (`views/panels/plugins.rs`, `plugins_client.rs::PluginView`). Next: a `slots` contribution
   (`header.end`, `status`, `aside`, `rail`) that hosts a `PluginView` in the layout's frame.
-- **No new layouts from plugins**: layouts are a static registry (`LAYOUTS`). Next: a declarative
-  layout spec (the `LayoutDef` fields as data), validated like themes.
 - **No rail/nav entries**: a plugin view cannot become a first-class tool. Next: `tools`
   contribution that adds a nav item opening the view in `panels`.
 - **Fixed variant enums**: new component looks need a code change. Next: allow theme CSS keyed

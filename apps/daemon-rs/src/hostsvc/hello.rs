@@ -259,6 +259,11 @@ fn features(n: &Native, role: Role, spoken: bool) -> Map<String, Value> {
     // COMPAT(bugReport): the "Report bug" button; only when a destination is configured
     // (config.json `bugReports` or the brand's `services.bugReports`, bug_report.rs).
     on("bugReport", crate::bug_report::enabled());
+    // guests.* (guests/): only its owner can make a sandbox.
+    on(
+        "guestAccess",
+        crate::guests::available() && role == Role::Owner,
+    );
     // presence.list_connections, from the same connections (session_presence.rs).
     on("connectedClients", true);
     on("chats", n.agents);

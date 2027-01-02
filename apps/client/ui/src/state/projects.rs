@@ -883,13 +883,32 @@ impl HistoryEntry {
     }
 }
 
-/// Archived sessions for the History list, newest first, and the cursor for more.
+/// The History list's orders: `(pref value, label)`. The daemon sorts, so an order holds across
+/// every page and not just those loaded.
+pub const HISTORY_SORTS: [(&str, &str); 3] = [
+    ("recent", "Last active"),
+    ("oldest", "Oldest first"),
+    ("name", "Name"),
+];
+
+/// A History order as `fetch_agent_history` takes it.
+fn history_sort(order: &str) -> Value {
+    let (key, direction) = match order {
+        "oldest" => ("updated_at", "asc"),
+        "name" => ("title", "asc"),
+        _ => ("updated_at", "desc"),
+    };
+    json!([{ "key": key, "direction": direction }])
+}
+
+/// Archived sessions for the History list in `order`, and the cursor for more.
 ///
 /// The daemon has no archived-only filter: `includeArchived` adds archived agents to the live
 /// ones, so a page can hold few or none. Keep paging (bounded) until a page's worth of archived
 /// rows is in hand, so History doesn't read "No archived sessions yet" while they exist.
 pub async fn fetch_history(
     search: &str,
+    order: &str,
     cursor: Option<String>,
 ) -> Result<(Vec<HistoryEntry>, Option<String>), String> {
     const WANT: usize = 50;
@@ -905,7 +924,7 @@ pub async fn fetch_history(
         let mut req = json!({
             "requestId": "",
             "filter": { "includeArchived": true },
-            "sort": [{ "key": "updated_at", "direction": "desc" }],
+            "sort": history_sort(order),
             "page": page,
         });
         if !search.is_empty() {
@@ -996,6 +1015,93 @@ pub async fn unarchive_open(host: &str, s: &super::Session) -> Result<(), String
         }
     });
     Ok(())
+}
+
+/// Whether an archived workspace still has to be restored, from its recovery state; an error says
+/// why it cannot be.
+fn needs_restore(state: &Value) -> Result<bool, String> {
+    match folder_of(state) {
+        Folder::Gone(why) => Err(why.into()),
+        // Someone restored it meanwhile: it only has to be opened.
+        _ => Ok(state["reason"] != "workspace_not_archived"),
+    }
+}
+
+/// The chat to open for a restored workspace: `wanted`, or with `any` the one used last when
+/// that is not there.
+fn chat_of(
+    sessions: &HashMap<String, super::Session>,
+    workspace: &str,
+    wanted: Option<&str>,
+    any: bool,
+) -> Option<String> {
+    let live = |s: &&super::Session| s.agent.archived_at.is_none();
+    if let Some(s) = wanted.and_then(|id| sessions.get(id)).filter(live) {
+        return Some(s.agent.id.clone());
+    }
+    sessions
+        .values()
+        .filter(|_| any || wanted.is_none())
+        .filter(live)
+        .filter(|s| s.agent.raw["workspaceId"] == workspace)
+        .max_by(|a, b| a.agent.updated_at.cmp(&b.agent.updated_at))
+        .map(|s| s.agent.id.clone())
+}
+
+/// Restores an archived workspace on `host` with its chats, recreating a removed worktree, and
+/// returns the chat to open: `agent` when it is known. None when the workspace has no chat.
+pub async fn restore_workspace_chat(
+    host: &str,
+    workspace: &str,
+    agent: Option<&str>,
+) -> Result<Option<String>, String> {
+    let app = super::get();
+    let client = app.conn.client_of(host);
+    let client = client.ok_or("The host is not connected.")?;
+    // A host that cannot say is asked to restore it all the same.
+    let needed = match client.inspect_workspace_recovery(workspace).await {
+        Ok(state) => needs_restore(&state)?,
+        Err(_) => true,
+    };
+    if needed {
+        client.restore_workspace(workspace).await.map_err(err)?;
+    }
+    let find = |any: bool| {
+        app.agents.by_host.with_untracked(|m| {
+            m.get(host)
+                .and_then(|sessions| chat_of(sessions, workspace, agent, any))
+        })
+    };
+    let wait = |tries: u32| async move {
+        for _ in 0..tries {
+            if find(false).is_some() {
+                break;
+            }
+            crate::plugins::sandbox::sleep(100).await;
+        }
+        find(false)
+    };
+    if let Some(id) = wait(10).await {
+        return Ok(Some(id));
+    }
+    // A chat archived on its own before its workspace was stays archived; refreshing it brings
+    // it back.
+    let Some(agent) = agent else {
+        return Ok(None);
+    };
+    let refreshed = client.refresh_agent(agent).await.map_err(err);
+    if refreshed.is_ok() {
+        if let Some(id) = wait(50).await {
+            return Ok(Some(id));
+        }
+    }
+    match (find(true), refreshed) {
+        (Some(id), _) => Ok(Some(id)),
+        (None, Err(e)) => Err(format!(
+            "The session is restored, but its chat did not open: {e}"
+        )),
+        (None, Ok(_)) => Ok(None),
+    }
 }
 
 pub async fn restore_session(e: &HistoryEntry) -> Result<(), String> {
@@ -1506,6 +1612,60 @@ mod history_tests {
         ));
         assert_eq!(gone("workspace_not_archived"), Folder::Ready);
         assert_eq!(of(Value::Null), Folder::Ready);
+    }
+
+    #[test]
+    fn restoring_skips_a_restored_workspace_and_refuses_a_lost_one() {
+        let needed = |action: &str| json!({ "kind": "recoverable", "action": action });
+        assert_eq!(needs_restore(&needed("restore")), Ok(true));
+        assert_eq!(needs_restore(&needed("unarchive")), Ok(true));
+        let gone = |r: &str| needs_restore(&json!({ "kind": "unavailable", "reason": r }));
+        assert_eq!(gone("workspace_not_archived"), Ok(false));
+        // The daemon refuses these with its own words.
+        assert_eq!(gone("workspace_not_found"), Ok(true));
+        assert!(gone("worktree_branch_missing")
+            .unwrap_err()
+            .contains("no branch"));
+    }
+
+    #[test]
+    fn a_restored_workspace_opens_the_chat_that_was_read() {
+        let chat = |id: &str, workspace: &str, at: &str, archived: Option<&str>| {
+            let a = json!({ "id": id, "provider": "claude", "cwd": "/x", "status": "idle",
+                "workspaceId": workspace, "updatedAt": at, "archivedAt": archived });
+            (
+                id.to_owned(),
+                crate::state::Session::from_entry(&a, None).unwrap(),
+            )
+        };
+        let sessions = HashMap::from([
+            chat("read", "w", "2026-01-01", None),
+            chat("newer", "w", "2026-01-02", None),
+            chat("old", "w", "2026-01-03", Some("2026-01-04")),
+            chat("other", "x", "2026-01-05", None),
+        ]);
+        let open = |wanted, any| chat_of(&sessions, "w", wanted, any);
+        assert_eq!(open(Some("read"), false).as_deref(), Some("read"));
+        assert_eq!(open(Some("old"), false), None, "not live yet");
+        assert_eq!(open(Some("old"), true).as_deref(), Some("newer"));
+        assert_eq!(open(None, false).as_deref(), Some("newer"));
+        assert_eq!(chat_of(&sessions, "none", None, true), None);
+    }
+
+    #[test]
+    fn history_orders_are_ones_the_daemon_sorts_by() {
+        let first = |o: &str| history_sort(o)[0].clone();
+        assert_eq!(
+            first("recent"),
+            json!({ "key": "updated_at", "direction": "desc" })
+        );
+        assert_eq!(first("unknown"), first("recent"));
+        assert_eq!(first("oldest")["direction"], "asc");
+        assert_eq!(first("name")["key"], "title");
+        for (order, _) in HISTORY_SORTS {
+            let req = json!({ "requestId": "", "sort": history_sort(order) });
+            assert!(build::<inbound::FetchAgentHistoryRequest>(req).is_ok());
+        }
     }
 
     #[test]

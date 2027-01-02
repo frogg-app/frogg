@@ -372,6 +372,13 @@
   flex-wrap: wrap;
   gap: 8px 12px;
 }
+.pl-worker-ok {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--mint);
+  font-weight: 600;
+}
 .pl-worker-note {
   flex: 1 1 260px;
   color: var(--muted);
@@ -514,6 +521,33 @@
   height: 100%;
   background: var(--pn-meter-c);
   transition: width calc(300ms * var(--motion)) var(--ease-std, ease-out);
+}
+.pn-meters:empty {
+  display: none;
+}
+/* A line over time: thin at any width, a faint fill below it. */
+.pn-meter-wide {
+  flex: 1 1 100%;
+}
+.pn-meter-line {
+  grid-column: 1 / -1;
+  display: block;
+  width: 100%;
+  height: 28px;
+  padding: 1px 0;
+  overflow: visible;
+  border-bottom: 1px solid var(--wash);
+}
+.pn-meter-line polyline {
+  fill: none;
+  stroke: var(--pn-meter-c);
+  stroke-width: 1.5px;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+.pn-meter-line polygon {
+  fill: var(--pn-meter-c);
+  opacity: 0.12;
 }
 .pl-split-actions {
   display: flex;
@@ -1249,6 +1283,18 @@
 .pl-card:focus-visible {
   border-color: var(--line2);
 }
+/* Needs the owner: the one amber card in the grid, as the rail's badge is amber. An outline, as
+   some themes draw cards with no border. */
+.pl-card.attention {
+  outline: 1px solid color-mix(in srgb, var(--amber) 60%, transparent);
+  outline-offset: -1px;
+}
+.pl-card.attention:hover {
+  outline-color: var(--amber);
+}
+.pl-card.attention:focus-visible {
+  outline: 2px solid var(--amber);
+}
 .pl-card.pl-static {
   cursor: default;
 }
@@ -1340,6 +1386,11 @@
 .pl-chip.warn {
   color: var(--amber);
   background: color-mix(in srgb, var(--amber) 12%, transparent);
+}
+.pl-chip.needs,
+.pl-chip.needs:hover {
+  color: var(--on-warn);
+  background: var(--amber);
 }
 .pl-chip.bad {
   color: var(--coral);

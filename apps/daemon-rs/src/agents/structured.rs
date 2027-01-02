@@ -369,13 +369,15 @@ impl Hub {
                 attempts.push(format!("{}: unavailable", c.provider));
                 continue;
             };
+            let (model, thinking) =
+                self.guest_one_shot(&c.provider, c.model.clone(), c.thinking.clone());
             let caller = |p: String| {
                 one_shot(
                     &self.home,
                     provider.clone(),
                     cwd,
-                    c.model.clone(),
-                    c.thinking.clone(),
+                    model.clone(),
+                    thinking.clone(),
                     None,
                     p,
                 )

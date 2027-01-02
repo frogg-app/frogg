@@ -15,11 +15,11 @@ mod toolchain;
 mod tools;
 
 use compute_worker::{
-    frame::{Frame, Kind, BUILDS, BUILDS_AND_CI, CI, MAX_DATA, USAGE},
+    frame::{Frame, Kind, BUILDS, BUILDS_AND_CI, CI, MAX_DATA, UPDATE, USAGE},
     keys,
     link::{Link, Writer},
     outbox::Drain,
-    playwright,
+    pairing, playwright,
     usage::Usage,
 };
 use serde_json::{json, Value};
@@ -41,6 +41,9 @@ const MAX_CONNECTIONS: usize = 32;
 const UNREAD: usize = 128 << 20;
 /// Computers waiting for an answer at once, so strangers on the network can't flood the owner.
 const MAX_WAITING: usize = 8;
+/// The oldest Frogg Worker this hub still works with. Workers and Frogg are released apart, and this
+/// is all that ties them: raise it when the hub drops what an older worker needs.
+const MIN_WORKER: &str = "0.3.0";
 
 /// Prints a line, without waiting for whoever reads them: the threads that listen to the computers say
 /// things too, and must not stand still while the plugin is busy.
@@ -57,6 +60,8 @@ fn print(line: String) {
 struct Peer {
     conn: u32,
     info: Info,
+    /// Older than [`MIN_WORKER`]: listed, with what it needs, and given no work.
+    old: bool,
     writer: Writer,
     /// Browser connections it accepts right now; 0 while paused or not approved.
     slots: usize,
@@ -66,6 +71,9 @@ struct Peer {
     /// How busy its PC is. Older workers don't say.
     knows_usage: bool,
     usage: Option<Usage>,
+    /// It can be asked to update, and how that went, in its words.
+    knows_update: bool,
+    update: Option<String>,
     streams: HashMap<u32, Drain>,
     /// Playwright versions whose browsers it has, such as `1.66`.
     playwright: Vec<String>,
@@ -122,6 +130,8 @@ struct Hub {
     jobs: jobs::Jobs,
     rules: Arc<egress::Rules>,
     printed_ci: Mutex<Value>,
+    /// Where a worker can join with a short code.
+    desk: pairing::Desk,
 }
 
 fn main() {
@@ -195,6 +205,7 @@ fn serve(store: Store, keys: keys::Keys, port: &str, json: bool) -> io::Result<(
         connections: AtomicUsize::new(0),
         json,
         printed: Mutex::default(),
+        desk: pairing::Desk::default(),
     });
     let keys = Arc::new(keys);
     if json {
@@ -229,8 +240,14 @@ fn serve(store: Store, keys: keys::Keys, port: &str, json: bool) -> io::Result<(
             } else {
                 Some(s)
             };
-            if let Some(link) = s.and_then(|s| Link::accept(s, &keys).ok()) {
-                hub.worker(link);
+            match s {
+                Some(s) if pairing::is_pairing(&s) => hub.join(s, &keys),
+                Some(s) => {
+                    if let Ok(link) = Link::accept(s, &keys) {
+                        hub.worker(link);
+                    }
+                }
+                None => {}
             }
             hub.connections.fetch_sub(1, Ordering::SeqCst);
         });
@@ -245,16 +262,19 @@ impl Hub {
         for line in io::stdin().lock().lines().map_while(Result::ok) {
             let v: Value = serde_json::from_str(&line).unwrap_or_default();
             let code = v["code"].as_str().unwrap_or_default();
+            let mut value = Value::Null;
             let known = self.peers.lock().unwrap().get(code).map(|p| p.info.clone());
             let done = match v["cmd"].as_str() {
                 Some("approve") => match known.or_else(|| self.store.rejected(code)) {
                     Some(info) => self.store.approve(code, &info),
                     None => Err(io::Error::other("That computer is no longer waiting.")),
                 },
+                Some("pair-code") => self.desk.open().map(|c| value = c.into()),
                 Some("reject") => {
                     self.store.reject(code, known.unwrap_or_default());
                     Ok(())
                 }
+                Some("update") => self.update(code),
                 Some("remove") => {
                     let done = self.store.remove(code);
                     // Still connected: it would ask to join again at once.
@@ -291,7 +311,10 @@ impl Hub {
                 _ => Err(io::Error::other("unknown command")),
             };
             let error = done.err().map(|e| e.to_string());
-            print(json!({ "event": "reply", "id": v["id"], "error": error }).to_string());
+            print(
+                json!({ "event": "reply", "id": v["id"], "error": error, "value": value })
+                    .to_string(),
+            );
             self.report();
             self.report_ci();
         }
@@ -321,7 +344,7 @@ impl Hub {
         let row = |code: &str, i: &Info, state: &str| {
             json!({ "code": code, "name": i.name, "os": i.os, "version": i.version, "state": state,
                     "connected": false, "slots": 0, "jobs": 0, "why": "", "builds": false, "building": false,
-                    "ci": false, "ciJob": null })
+                    "ci": false, "ciJob": null, "unsandboxed": i.unsandboxed })
         };
         let approved = self.store.approved();
         for (code, info) in &approved {
@@ -352,6 +375,8 @@ impl Hub {
                 .map(|l| l.to_vec())
                 .into();
             v["usage"] = json!(p.usage);
+            v["canUpdate"] = p.knows_update.into();
+            v["update"] = json!(p.update);
             all.insert(code.clone(), v);
         }
         let list = Value::from_iter(all.into_values());
@@ -383,6 +408,7 @@ impl Hub {
             return;
         };
         let info = Info::from_hello(&data);
+        let old = store::too_old(&info.version);
         let conn = self.next.fetch_add(1, Ordering::SeqCst);
         {
             let mut all = self.peers.lock().unwrap();
@@ -392,14 +418,21 @@ impl Hub {
                 return;
             }
             let writer = link.writer.clone();
+            let why = match old {
+                true => format!("needs Frogg Worker {MIN_WORKER} or newer"),
+                false => String::new(),
+            };
             let peer = Peer {
                 conn,
                 info,
+                old,
                 writer,
                 slots: 0,
-                why: String::new(),
+                why,
                 load: None,
                 knows_usage: store::knows(&data, USAGE),
+                knows_update: store::knows(&data, UPDATE),
+                update: None,
                 usage: None,
                 streams: HashMap::new(),
                 playwright: store::playwright(&data),
@@ -437,7 +470,8 @@ impl Hub {
         let (mut told, mut tick) = (false, 0u32);
         loop {
             let ok = self.store.approved().contains_key(code);
-            if ok && !told {
+            let old = self.peers.lock().unwrap().get(code).is_some_and(|p| p.old);
+            if ok && !told && !old {
                 told = true;
                 // An older worker takes only the exact word it knows.
                 let all = self.peers.lock().unwrap();
@@ -476,6 +510,7 @@ impl Hub {
             let Some(p) = all.get_mut(code).filter(|p| p.conn == conn) else {
                 return Ok(());
             };
+            let approved = approved && !(gated && p.old);
             match f.kind {
                 Kind::State if approved => {
                     p.slots = f.data.first().copied().unwrap_or(0) as usize;
@@ -521,6 +556,12 @@ impl Hub {
                     drop(all);
                     self.report();
                 }
+                // Only what it was asked for.
+                Kind::Update if p.update.is_some() => {
+                    p.update = Some(store::plain(&String::from_utf8_lossy(&f.data)));
+                    drop(all);
+                    self.report();
+                }
                 Kind::Usage if approved => {
                     p.usage = Usage::read(&f.data);
                     drop(all);
@@ -547,6 +588,41 @@ impl Hub {
                 _ => {}
             }
         }
+    }
+
+    /// Has a worker look for its update now. It decides by itself what it takes, if anything.
+    fn update(&self, code: &str) -> io::Result<()> {
+        let approved = self.store.approved().contains_key(code);
+        let mut all = self.peers.lock().unwrap();
+        let p = all
+            .get_mut(code)
+            .filter(|_| approved)
+            .ok_or_else(|| io::Error::other("That computer isn't connected."))?;
+        if !p.knows_update {
+            return Err(io::Error::other(
+                "That worker is too old for this. It updates by itself within 6 hours.",
+            ));
+        }
+        p.update = Some("Asked to update".into());
+        let writer = p.writer.clone();
+        drop(all);
+        writer.send(&Frame::new(Kind::Update, 0, []))
+    }
+
+    /// Approves the worker that knows the code a person made. It connects as usual afterwards.
+    fn join(&self, s: TcpStream, keys: &keys::Keys) {
+        let done = self.desk.accept(s, &keys.public, |key, about| {
+            let (code, info) = (keys::code(key), Info::from_hello(about));
+            self.store.approve(&code, &info)?;
+            if self.json {
+                print(json!({ "event": "joined", "code": code, "name": info.name }).to_string());
+            }
+            Ok(())
+        });
+        if let Err(e) = done {
+            self.log("pairing", e.to_string().as_bytes());
+        }
+        self.report();
     }
 
     /// Why a worker refused or stopped a job, in its words.
@@ -663,6 +739,7 @@ mod tests {
             connections: AtomicUsize::new(0),
             json: true,
             printed: Mutex::default(),
+            desk: pairing::Desk::default(),
         })
     }
 
@@ -699,6 +776,24 @@ mod tests {
             let f = link.reader.recv().unwrap();
             assert_eq!((f.kind, &f.data[..]), (Kind::Approved, word));
         }
+    }
+
+    #[test]
+    fn a_worker_older_than_the_hub_works_with_gets_no_work() {
+        assert!(store::too_old("0.2.9") && !store::too_old(MIN_WORKER));
+        assert!(!store::too_old("0.10.0") && !store::too_old(""));
+        let d = tempfile::tempdir().unwrap();
+        let hub = hub(d.path(), "");
+        let link = worker(&hub, d.path(), r#"{"version":"0.2.0"}"#);
+        // It is approved, and still what it says about itself counts for nothing.
+        link.writer
+            .send(&Frame::new(Kind::State, 0, [4, b'x']))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let all = hub.peers.lock().unwrap();
+        let p = all.values().next().unwrap();
+        assert_eq!(p.slots, 0);
+        assert!(p.why.contains(MIN_WORKER));
     }
 
     #[test]
@@ -791,5 +886,56 @@ mod tests {
         link.writer.send(&open).unwrap();
         std::thread::sleep(Duration::from_millis(500));
         assert!(target.accept().is_ok());
+    }
+
+    #[test]
+    fn a_code_approves_the_worker_that_knows_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub(dir.path(), "");
+        let keys = keys::load_or_create(&dir.path().join("hub.key")).unwrap();
+        let shown = hub.desk.open().unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let s = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let theirs = l.accept().unwrap().0;
+        // Someone said no to it before.
+        let code = keys::code(&[9; 32]);
+        hub.store.reject(&code, Info::default());
+        let got = std::thread::scope(|t| {
+            t.spawn(|| hub.join(theirs, &keys));
+            let about = br#"{"name":"DESK","os":"linux","version":"0.8.8"}"#;
+            pairing::join(s, &pairing::tidy(&shown).unwrap(), &[9; 32], about)
+        });
+        assert_eq!(got.unwrap(), keys.public);
+        assert_eq!(hub.store.approved()[&code].name, "DESK");
+        assert!(hub.store.rejected(&code).is_none());
+    }
+
+    #[test]
+    fn only_a_worker_that_can_be_asked_hears_of_an_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub(dir.path(), "");
+        let mut link = worker(&hub, dir.path(), r#"{"features":["update"]}"#);
+        let code = hub.store.approved().into_keys().next().unwrap();
+        assert!(hub.update("aaaaa-bbbbb").is_err());
+        // It is there once it was told that it is approved.
+        while link.reader.recv().unwrap().kind != Kind::Approved {}
+        hub.update(&code).unwrap();
+        assert_eq!(link.reader.recv().unwrap().kind, Kind::Update);
+        link.writer
+            .send(&Frame::new(Kind::Update, 0, "Getting the update"))
+            .unwrap();
+        let says = || hub.peers.lock().unwrap()[&code].update.clone();
+        let until = Instant::now() + Duration::from_secs(10);
+        while says().as_deref() != Some("Getting the update") {
+            assert!(Instant::now() < until, "{:?}", says());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        hub.peers
+            .lock()
+            .unwrap()
+            .get_mut(&code)
+            .unwrap()
+            .knows_update = false;
+        assert!(hub.update(&code).is_err());
     }
 }

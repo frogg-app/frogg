@@ -1,0 +1,16 @@
+#!/bin/bash
+# Starts a sandbox. The container has no network: socat joins the host's unix sockets to loopback
+# ports, for the CLIs, and the daemon's port to a socket, for the page.
+set -euo pipefail
+
+out=/run/frogg/out
+page=/run/frogg/page
+
+if [ -S "$out/gateway.sock" ]; then
+  socat TCP-LISTEN:8787,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:"$out/gateway.sock" &
+fi
+socat TCP-LISTEN:3128,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:"$out/egress.sock" &
+rm -f "$page/page.sock"
+socat UNIX-LISTEN:"$page/page.sock",fork,mode=600 TCP:127.0.0.1:7000 &
+
+exec /opt/frogg/bin/frogg-daemond --supervise --no-worker

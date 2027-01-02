@@ -31,7 +31,7 @@ use crate::state::agents::wants_user;
 use crate::state::plugin_sessions::Tally;
 use crate::state::projects::{self, Directory};
 use crate::state::sessions::{self as list, age_group, ago, parse_ms, ListPrefs, SessionExt};
-use crate::state::{bucket_of, turn_bucket, Bucket, Conn, Session};
+use crate::state::{bucket_of, turn_bucket, waiting_on, Bucket, Conn, Session};
 use crate::views::chat::subwork::model::{Item as SubItem, Status as SubStatus};
 use menus::{At, DisplayMenu, ScopeMenu, SessionMenu, SubagentMenu};
 
@@ -258,7 +258,11 @@ const ORDER: [(Bucket, &str, &str); 5] = [
         "Ready to review",
         "Finished a turn you have not opened yet",
     ),
-    (Bucket::Working, "Working", "Running a turn now"),
+    (
+        Bucket::Working,
+        "Working",
+        "Running a turn, or waiting on a command",
+    ),
     (Bucket::Idle, "Idle", "Waiting for your next message"),
 ];
 
@@ -350,6 +354,34 @@ struct OrderAnchors {
 
 thread_local! {
     static ORDER_ANCHORS: std::cell::RefCell<OrderAnchors> = Default::default();
+}
+
+/// Ticks every half minute: a session that only waits pushes nothing that would redraw its time.
+fn waiting_clock() -> ArcRwSignal<u64> {
+    thread_local! {
+        static CLOCK: ArcRwSignal<u64> = {
+            let clock = ArcRwSignal::new(0);
+            let tick = clock.clone();
+            let _ = set_interval_with_handle(
+                move || tick.update(|n| *n += 1),
+                std::time::Duration::from_secs(30),
+            );
+            clock
+        };
+    }
+    CLOCK.with(Clone::clone)
+}
+
+/// How long ago a session was active, or how long it has been waiting on its commands.
+fn age_text(a: &crate::state::Agent) -> String {
+    match waiting_on(a) {
+        Some(w) => {
+            waiting_clock().track();
+            let age = w.since.map(|at| ago(&at)).filter(|t| t != "now");
+            age.map_or_else(|| "waiting".into(), |t| format!("waiting {t}"))
+        }
+        None => ago(&a.updated_at),
+    }
 }
 
 /// Mid-turn: working, or paused on a question or permission.
@@ -1853,7 +1885,7 @@ fn Row(
                     let hid = host().or_else(|| app.active_host()).unwrap_or_default();
                     let account = crate::state::accounts::of(&hid)
                         .and_then(|h| h.name_for(&a.provider, a.raw.get("providerAccountId")));
-                    let age = ago(&a.updated_at);
+                    let age = age_text(a);
                     // The display menu's SHOW toggles, as the Tech rows honour them.
                     let p = l.prefs.get();
                     let provider = p
@@ -1917,7 +1949,7 @@ fn Row(
                         </span>
                     })
                 }}
-                <span class="t-mono srow2-time">{move || ago(&it().s.agent.updated_at)}</span>
+                <span class="t-mono srow2-time">{move || age_text(&it().s.agent)}</span>
             </div>
             <div class="srow2-meta">
                 {move || {

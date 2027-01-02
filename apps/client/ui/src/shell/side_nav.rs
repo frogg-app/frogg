@@ -34,10 +34,21 @@ pub fn SideNav() -> impl IntoView {
         shown_groups(&app).map(|g| {
             g.into_iter()
                 .map(|t| t.id)
-                .filter(|t| !matches!(t, Tool::Sessions | Tool::Settings))
+                .filter(|t| *t != Tool::Settings)
                 .collect::<Vec<_>>()
         })
     });
+    // Past sessions and what waits for an answer stay in sight; the rest folds under More, which
+    // shows while one of its tools is open.
+    let parts = Memo::new(move |_| {
+        let [work, host, app] = groups.get();
+        let (main, rest): (Vec<Tool>, Vec<Tool>) = host
+            .into_iter()
+            .chain(app)
+            .partition(|t| matches!(t, Tool::Archive | Tool::Inbox));
+        ([work, main].concat(), rest)
+    });
+    let in_more = Memo::new(move |_| parts.with(|p| p.1.contains(&ui.tool.get())));
     let row = move |id: Tool| {
         let m = meta(id);
         let on = Memo::new(move |_| ui.tool.get() == id);
@@ -89,9 +100,9 @@ pub fn SideNav() -> impl IntoView {
                 <span class="snav-plus"><Icon ico=Ico::Plus size=14.0 stroke=2.2 /></span>
                 <span>"New session"</span>
             </button>
-            {move || groups.get()[0].iter().map(|t| row(*t)).collect_view()}
-            <Show when=move || more.get()>
-                {move || groups.get()[1].iter().chain(groups.get()[2].iter()).map(|t| row(*t)).collect_view()}
+            {move || parts.get().0.iter().map(|t| row(*t)).collect_view()}
+            <Show when=move || more.get() || in_more.get()>
+                {move || parts.get().1.iter().map(|t| row(*t)).collect_view()}
             </Show>
             <button class="snav-row snav-more" on:click=move |_| more.update(|m| *m = !*m)>
                 <Icon ico=Signal::derive(move || if more.get() { Ico::ChevronDown } else { Ico::MoreHorizontal }) size=16.0 />

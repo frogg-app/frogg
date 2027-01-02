@@ -7,7 +7,8 @@ Lets other computers lend their idle CPU and GPU to this Frogg host. Design and 
 - `src/github.ts`: GitHub Actions runners, built on the CI API below. `client/github` is what it runs in the sandbox.
 - `client/`: for other programs on this host: `browser.mjs` and `runners.mjs`.
 - `src/hub.ts`: runs `frogg-workers-hub` from [apps/compute-worker](../../apps/compute-worker).
-- `src/worker-app.ts`: the Frogg Worker app for other computers, from a pinned Frogg release.
+- `src/worker-feed.ts`: which Frogg Worker is current, from the worker's own signed release feed.
+- `src/worker-app.ts`: gets that version and offers it to other computers.
 - `src/view.ts`: all wording and layout.
 
 The host has to run Linux on x64. On others the plugin loads and says that it can't run there.
@@ -18,15 +19,19 @@ A folder linked in developer mode needs `bin/<platform>-<arch>/frogg-workers-hub
 git. `downloads/` is optional: a `frogg-worker-<os>-<arch>.zip` there is offered to other computers as it is.
 
 A published plugin has no `downloads/`, because hosts refuse plugins over 50 MB. Under **Install**, a person presses
-**Download to this host**. The plugin then gets the zip from Frogg's release (582 MB), checks its SHA-256 and keeps
-it in its data folder. Nothing is downloaded before that. A plugin that pins another worker removes the old zip.
+**Download to this host** for a system. The plugin then gets that zip from the worker's release (about 580 MB), checks
+its SHA-256 and keeps it in its data folder. Nothing is downloaded before that. When a newer version is out, the zip
+that is here stays on offer until a person gets the new one, which replaces it.
 
 `scripts/package.sh <new folder>` lays out what is published: the hub built in a pinned Docker image, with `bin` and
 `client` under `assets/`. The frogg-plugins repository runs it from a pinned commit of this one.
 
-**A new worker version:** raise it in `apps/compute-worker/Cargo.toml`, let a Frogg Next release go out, run
-`node plugins/workers/scripts/pin-worker.mjs <release>`, which checks the signature, and put its values in
-`src/worker-app.ts`. Then raise the plugin's version and the pinned commit in frogg-plugins.
+**A new worker version** needs no release of this plugin or of Frogg. The plugin reads
+[frogg-worker.json](https://github.com/frogg-app/frogg/releases/download/worker-feed/frogg-worker.json) when it starts,
+every 4 hours and when someone opens **Install** (at most every 5 minutes). It has to be signed, under that name, by
+the key that signs Frogg's app updates; `KEY` in `src/worker-feed.ts` is a copy of the one in `tauri.conf.json`. The
+last one accepted is kept in `worker-feed.json` in the plugin's data folder. It is used without a network, and a feed
+with a lower version is refused.
 
 ## Computers outside your network
 

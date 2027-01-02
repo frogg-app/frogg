@@ -232,6 +232,13 @@ function restamp(version) {
   }
 }
 
+/** Whether `head` has commits other than release cuts that `base` lacks. */
+function carriesCode(base, head) {
+  return gitOut(["log", "--format=%s", `${base}..${head}`])
+    .split("\n")
+    .some((subject) => subject && !isReleaseCutSubject(subject));
+}
+
 /** Walk back past release cuts (and into a promotion's source) to the commit CI tested. */
 function testedSource(ref) {
   return testedChain(ref).at(-1);
@@ -240,6 +247,8 @@ function testedSource(ref) {
 /**
  * <ref>, each release cut beneath it, then the code commit they cut. CI only runs on a push's
  * head, so a hand cut pushed with its code (then cut again by CI) leaves the green run on a cut.
+ * A cut merged into a branch that had moved on ends the chain when it brings in code the cut does
+ * not have: that merge is the first commit to hold both, so it needs its own run and its own cut.
  */
 function testedChain(ref) {
   let commit = gitOut(["rev-parse", `${ref}^{commit}`]);
@@ -248,8 +257,9 @@ function testedChain(ref) {
     const subject = gitOut(["log", "-1", "--format=%s", commit]);
     if (!isReleaseCutSubject(subject)) return chain;
     const parents = gitOut(["log", "-1", "--format=%P", commit]).split(" ").filter(Boolean);
-    const promoted = subject.startsWith("chore(release): promote ") && parents[1];
-    const next = promoted ? parents[1] : parents[0];
+    const promoted = subject.startsWith("chore(release): promote ");
+    if (!promoted && parents[1] && carriesCode(parents[1], parents[0])) return chain;
+    const next = parents[1] ?? parents[0];
     if (!next) return chain;
     commit = next;
     chain.push(commit);

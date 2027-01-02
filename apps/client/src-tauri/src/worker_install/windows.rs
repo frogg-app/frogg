@@ -1,5 +1,5 @@
 //! The Windows side: the question, the private folder, the running worker.
-use super::{failed, Failure, EXE};
+use super::{failed, Failure, EXE, FOLDER};
 use std::ffi::{c_void, OsString};
 use std::os::windows::{
     ffi::{OsStrExt, OsStringExt},
@@ -25,15 +25,14 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, TerminateProcess,
-    WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    GetCurrentProcess, OpenMutexW, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
+    TerminateProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    PROCESS_TERMINATE, SYNCHRONIZATION_SYNCHRONIZE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     MessageBoxW, IDOK, MB_DEFBUTTON2, MB_ICONWARNING, MB_OKCANCEL, MB_SETFOREGROUND,
 };
 
-/// Under %LOCALAPPDATA%\Programs. Settings are elsewhere (%LOCALAPPDATA%\FroggWorker) and stay.
-pub const FOLDER: &str = "Frogg Worker";
 const NEW: &str = "Frogg Worker.new";
 const OLD: &str = "Frogg Worker.old";
 /// For the worker to close its sandbox and leave.
@@ -43,18 +42,45 @@ fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain([0]).collect()
 }
 
+/// Whether any Frogg Worker runs for this user: it holds this name (`only_one` in the worker's
+/// tray.rs).
+pub fn running_now() -> bool {
+    let name = wide(r"Local\FroggWorker");
+    owned(unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr()) }).is_ok()
+}
+
+/// What the person pressed, as the panel named it.
+#[derive(Clone, Copy)]
+pub enum Ask {
+    Install,
+    Update,
+    Pair,
+    Start,
+}
+
 /// Asks in a native window owned by the app's. Cancel is the default and what Escape means.
-pub fn confirm(owner: isize, address: &str, update: bool) -> bool {
-    let (ask, button) = if update {
-        (
-            "Update Frogg Worker on this PC and pair it with this host? Jobs running on this PC end.",
-            "Update Frogg Worker",
-        )
-    } else {
-        (
+pub fn confirm(owner: isize, address: &str, ask: Ask) -> bool {
+    let (title, ask, button) = match ask {
+        Ask::Install => (
+            "Install Frogg Worker",
             "Install Frogg Worker on this PC and pair it with this host?",
             "Install on this PC or Pair this PC",
-        )
+        ),
+        Ask::Update => (
+            "Update Frogg Worker",
+            "Update Frogg Worker on this PC and pair it with this host? Jobs running on this PC end.",
+            "Update Frogg Worker",
+        ),
+        Ask::Pair => (
+            "Pair Frogg Worker",
+            "Pair the Frogg Worker on this PC with this host?",
+            "Pair this PC",
+        ),
+        Ask::Start => (
+            "Start Frogg Worker",
+            "Start the Frogg Worker on this PC, paired with this host?",
+            "Start Frogg Worker",
+        ),
     };
     let text = wide(format!(
         "{ask}\n\n{address}\n\n\
@@ -62,11 +88,7 @@ pub fn confirm(owner: isize, address: &str, update: bool) -> bool {
          already paired with another host, this replaces it.\n\n\
          Press OK only if you just chose {button} and you know this host."
     ));
-    let title = wide(if update {
-        "Update Frogg Worker"
-    } else {
-        "Install Frogg Worker"
-    });
+    let title = wide(title);
     let flags = MB_OKCANCEL | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND;
     unsafe { MessageBoxW(owner as _, text.as_ptr(), title.as_ptr(), flags) == IDOK }
 }

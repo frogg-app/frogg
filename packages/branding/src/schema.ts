@@ -307,6 +307,9 @@ export const BrandManifestSchema = z.strictObject({
     })
     .optional(),
   mobile: z.strictObject({ enabled: z.boolean().optional() }).optional(),
+  // Guest access: people without an account here sign in to a sandboxed daemon of their own.
+  // Off for every brand unless its manifest turns it on; config.json and the environment cannot.
+  guestAccess: z.strictObject({ enabled: z.boolean().optional() }).optional(),
   plugins: z
     .strictObject({
       enabled: z.boolean().optional(),
@@ -414,6 +417,8 @@ export function resolveBrandManifest(input: unknown, options: ResolveBrandOption
     // daemon or the apps reads it.
     mobile: { enabled: manifest.mobile?.enabled ?? true },
     plugins: resolvePlugins(manifest),
+    // A lock, not a default, and off for upstream frogg too (docs/plans/guest-access.md).
+    guestAccess: { enabled: manifest.guestAccess?.enabled ?? false },
     channel,
     /** The daemon identity this build carries: the stable one, or Frogg Next's own. */
     daemonLine,

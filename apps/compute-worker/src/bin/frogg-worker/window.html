@@ -233,6 +233,30 @@
       border-radius: 50%;
       background: #f4f6f9;
     }
+    input[type="text"] {
+      width: 100%;
+      margin-top: 4px;
+      padding: 8px 10px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--bg);
+      user-select: text;
+    }
+    #codeIn {
+      font:
+        600 18px/1.3 "Cascadia Mono",
+        Consolas,
+        monospace;
+      letter-spacing: 2px;
+      text-transform: uppercase;
+    }
+    #codeIn::placeholder {
+      color: var(--faint);
+      font-weight: 400;
+    }
+    .bad {
+      color: var(--amber);
+    }
     select {
       font: inherit;
       color: var(--text);
@@ -396,6 +420,13 @@
           ><span>Browsers while you're away</span
           ><select data-set="idleBrowsers" data-options="0 1 2 3 4 6 8 12 16"></select
         ></label>
+        <button class="switch" role="switch" id="bare" data-do="bare">
+          <span>Run jobs without the sandbox</span><i></i>
+        </button>
+        <p class="hint" id="bareHint">
+          Much faster. Jobs then run on this PC as you: they can read and change everything you can,
+          and use your network. Only for a Frogg host whose every user and agent you trust.
+        </p>
         <label class="row"
           ><span>Sandbox memory</span
           ><select
@@ -421,6 +452,27 @@
             max="100"
             step="5"
         /></label>
+        <label
+          ><span class="row"><span>Start nothing when memory is over</span><span></span></span
+          ><input
+            type="range"
+            data-set="busyMemoryPercent"
+            data-unit="% used"
+            min="10"
+            max="100"
+            step="5"
+        /></label>
+        <label
+          ><span class="row"
+            ><span>Start nothing when the graphics card is over</span><span></span></span
+          ><input
+            type="range"
+            data-set="busyGpuPercent"
+            data-unit="% busy"
+            min="10"
+            max="100"
+            step="5"
+        /></label>
         <label class="row"
           ><span>Close the sandbox when unused for</span
           ><select data-set="keepWarmMinutes" data-options="1 5 10 30 60"></select
@@ -431,11 +483,43 @@
         <button class="switch" role="switch" id="auto" data-do="autostart">
           <span>Start with Windows</span><i></i>
         </button>
+        <button class="switch" role="switch" id="update">
+          <span>Update automatically</span><i></i>
+        </button>
       </section>
+    </main>
+    <main id="pairing" hidden>
+      <form class="card" id="join">
+        <h2>Pair with Frogg</h2>
+        <p class="hint">
+          In Frogg, open Plugins, Frogg Workers, Install and press Get a pairing code. Then type
+          here what it shows.
+        </p>
+        <label
+          >Address<input
+            type="text"
+            id="addressIn"
+            placeholder="workers.example.com"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+        /></label>
+        <label id="codeRow"
+          >Code<input
+            type="text"
+            id="codeIn"
+            placeholder="XXXX-XXXX"
+            maxlength="12"
+            autocomplete="off"
+            spellcheck="false"
+        /></label>
+        <p class="bad" id="joinProblem" role="alert" hidden></p>
+        <button class="btn go" id="joinGo">Pair</button>
+      </form>
     </main>
     <footer>
       <button id="flip">Settings</button><button data-do="log">Job log</button
-      ><button data-do="pair">Pair…</button><button data-do="quit">Quit</button>
+      ><button id="pairOpen">Pair…</button><button data-do="quit">Quit</button>
     </footer>
   </div>
   <script>
@@ -466,17 +550,67 @@
       if (el.options.length !== all.length)
         el.replaceChildren(...all.map((n) => new Option((words[el.dataset.set] ?? String)(n), n)));
     };
-    $("flip").addEventListener("click", () => {
-      const open = $("page").hidden;
-      $("page").hidden = !open;
-      $("home").hidden = open;
-      text("flip", open ? "Back" : "Settings");
+    const show = (id) => {
+      for (const p of ["home", "page", "pairing"]) $(p).hidden = p !== id;
+      text("flip", id === "home" ? "Settings" : "Back");
+      size();
+    };
+    $("flip").addEventListener("click", () => show($("home").hidden ? "home" : "page"));
+    // Pressed, and not yet known how it went.
+    let joining = false;
+    const pairForm = () => {
+      show("pairing");
+      $("joinProblem").hidden = true;
+      $(!$("addressIn").value ? "addressIn" : "codeIn").focus();
+      size();
+    };
+    $("pairOpen").addEventListener("click", pairForm);
+    // A whole link needs no code. An address and a code copied together fill both fields.
+    const isLink = () => $("addressIn").value.trim().startsWith("frogg-worker://");
+    $("addressIn").addEventListener("input", () => {
+      const [address, ...code] = $("addressIn").value.trim().split(/\s+/);
+      if (code.length) {
+        $("addressIn").value = address;
+        $("codeIn").value = code.join("");
+      }
+      $("codeRow").hidden = isLink();
       size();
     });
+    $("join").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const address = $("addressIn").value.trim();
+      const code = $("codeIn").value.replace(/\s+/g, "");
+      if (joining || !address || (!code && !isLink())) return;
+      joining = Date.now();
+      $("joinProblem").hidden = true;
+      $("joinGo").disabled = true;
+      text("joinGo", "Pairing…");
+      send(`join:${isLink() ? address : `${address} ${code}`}`);
+      size();
+    });
+    function joined(s) {
+      // The first state after the press may still be from before it.
+      if (!joining || s.joining || Date.now() - joining < 300) return;
+      joining = false;
+      $("joinGo").disabled = false;
+      text("joinGo", "Pair");
+      if (!s.joinProblem) {
+        $("codeIn").value = "";
+        return show("home");
+      }
+      $("joinProblem").hidden = false;
+      text("joinProblem", s.joinProblem);
+      $("codeIn").select();
+    }
     $("battery").addEventListener("click", () => {
       const on = $("battery").getAttribute("aria-checked") !== "true";
       $("battery").setAttribute("aria-checked", on);
       send(`set:runOnBattery:${+on}`);
+    });
+    $("update").addEventListener("click", () => {
+      const on = $("update").getAttribute("aria-checked") !== "true";
+      $("update").setAttribute("aria-checked", on);
+      send(`set:autoUpdate:${+on}`);
     });
     function size() {
       // Its full height, also while the window is too low for it.
@@ -490,7 +624,8 @@
     }
     document.addEventListener("click", (e) => {
       const b = e.target.closest("[data-do]");
-      if (b) send(b.dataset.do);
+      if (b?.dataset.do === "pair") pairForm();
+      else if (b) send(b.dataset.do);
     });
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") send("close");
@@ -550,8 +685,11 @@
       );
       $("battery").setAttribute("aria-checked", s.settings.runOnBattery);
       $("auto").setAttribute("aria-checked", s.autostart);
+      $("update").setAttribute("aria-checked", s.settings.autoUpdate);
       $("builds").setAttribute("aria-checked", s.builds);
       $("ci").setAttribute("aria-checked", s.ci);
+      $("bare").setAttribute("aria-checked", s.settings.noSandbox);
+      $("bareHint").style.color = s.settings.noSandbox ? "var(--amber)" : "";
       $("log").hidden = !s.activity.length;
       $("activity").replaceChildren(
         ...s.activity.map(([at, what]) => {
@@ -567,6 +705,7 @@
           return li;
         }),
       );
+      joined(s);
       $("host").hidden = !s.host;
       text("host", `${s.name} is lent to ${s.host}`);
       size();

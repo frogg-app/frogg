@@ -1053,7 +1053,7 @@ fn openai_base_url(value: &str) -> Option<String> {
 
 /// `buildCodexCustomProviderConfig`.
 pub fn custom_provider_config(spec: &crate::agents::provider::ProviderSpec) -> Option<Value> {
-    if spec.extends != PROVIDER || spec.id == PROVIDER {
+    if spec.extends != PROVIDER || (spec.id == PROVIDER && !spec.gateway) {
         return None;
     }
     let base = openai_base_url(spec.env.get("OPENAI_BASE_URL")?)?;

@@ -838,7 +838,6 @@ pub async fn list(deps: &Deps, refresh: bool) -> Value {
         }
     }
     let _guard = queue().lock().await;
-    let home = resolve(&s(&deps.home));
     let worktrees = inventory(deps, true).await;
     let stale_bytes = |owner: &str| -> u64 {
         worktrees
@@ -847,6 +846,38 @@ pub async fn list(deps: &Deps, refresh: bool) -> Value {
             .map(|e| e.bytes)
             .sum()
     };
+    let worktrees_root = resolve(&s(&deps.worktrees_base));
+    let mut wt = measure(worktrees_root.clone(), None).await;
+    wt.exists = wt.exists || worktrees_root.exists();
+    let worktrees_cat = category(
+        "worktrees",
+        Some(&worktrees_root),
+        wt,
+        Some(stale_bytes("frogg")),
+    );
+    let external: Vec<&StaleEntry> = worktrees.iter().filter(|e| e.owner == "external").collect();
+    let agent_wt = json!({
+        "id": "agent_worktrees", "path": null, "exists": !external.is_empty(),
+        "bytes": external.iter().map(|e| e.bytes).sum::<u64>(), "entryCount": external.len(),
+        "truncated": false, "cleanable": true, "reclaimableBytes": stale_bytes("external"),
+    });
+
+    let mut categories = areas(deps).await;
+    categories.extend([worktrees_cat, agent_wt]);
+    let report = json!({
+        "computedAt": crate::push::time::format_iso_ms(now_ms()),
+        "categories": categories,
+    });
+    *cache().lock().unwrap() = Some(Cached {
+        at: Instant::now(),
+        report: report.clone(),
+    });
+    report
+}
+
+/// Frogg's own areas by category, without the worktrees.
+pub(super) async fn areas(deps: &Deps) -> Vec<Value> {
+    let home = resolve(&s(&deps.home));
 
     // logs
     let top: Vec<PathBuf> = regular_files(&home)
@@ -869,21 +900,6 @@ pub async fn list(deps: &Deps, refresh: bool) -> Value {
         let m = measure(p.clone(), None).await;
         category(id, Some(&p), m, None)
     };
-    let worktrees_root = resolve(&s(&deps.worktrees_base));
-    let mut wt = measure(worktrees_root.clone(), None).await;
-    wt.exists = wt.exists || worktrees_root.exists();
-    let worktrees_cat = category(
-        "worktrees",
-        Some(&worktrees_root),
-        wt,
-        Some(stale_bytes("frogg")),
-    );
-    let external: Vec<&StaleEntry> = worktrees.iter().filter(|e| e.owner == "external").collect();
-    let agent_wt = json!({
-        "id": "agent_worktrees", "path": null, "exists": !external.is_empty(),
-        "bytes": external.iter().map(|e| e.bytes).sum::<u64>(), "entryCount": external.len(),
-        "truncated": false, "cleanable": true, "reclaimableBytes": stale_bytes("external"),
-    });
 
     // provider accounts
     let mut acc = Measurement::default();
@@ -933,12 +949,10 @@ pub async fn list(deps: &Deps, refresh: bool) -> Value {
     }
     let temp = category("temp", Some(&scan.tmp_root), temp_m, Some(temp_reclaim));
 
-    let categories = vec![
+    vec![
         logs,
         dir("agents", home.join("agents")).await,
         dir("projects", home.join("projects")).await,
-        worktrees_cat,
-        agent_wt,
         accounts,
         dir("uploads", home.join("uploads")).await,
         dir(
@@ -950,16 +964,7 @@ pub async fn list(deps: &Deps, refresh: bool) -> Value {
         dir("models", home.join("models")).await,
         versions,
         temp,
-    ];
-    let report = json!({
-        "computedAt": crate::push::time::format_iso_ms(now_ms()),
-        "categories": categories,
-    });
-    *cache().lock().unwrap() = Some(Cached {
-        at: Instant::now(),
-        report: report.clone(),
-    });
-    report
+    ]
 }
 
 /// `OwnedStorageService.cleanup`: (bytes freed, removed count).

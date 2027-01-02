@@ -100,11 +100,11 @@ pub fn TitleBar() -> impl IntoView {
         >
             <div class="tb-side tb-left">
                 // All hosts: the lists span every host, so there is nothing to switch.
-                {move || (!crate::state::fleet::on()).then(|| view! { <Where open=menu /> })}
+                {move || (!crate::state::fleet::on() && !crate::state::guest::on()).then(|| view! { <Where open=menu /> })}
             </div>
-            <SearchPill />
+            {move || (!crate::state::guest::on()).then(|| view! { <SearchPill /> })}
             <div class="tb-side tb-right">
-                <Live />
+                {move || (!crate::state::guest::on()).then(|| view! { <Live /> })}
                 {(!mac).then(|| view! {
                     <div class="title-controls">
                         <button class="title-btn" aria-label="Minimise" on:click=move |_| spawn_local(native::minimize())>

@@ -2207,9 +2207,9 @@ class ClaudeAgentSession implements AgentSession {
   private activeForegroundTurnId: string | null = null;
   private autonomousTurn: AutonomousTurnState | null = null;
   private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
-  private onBackgroundTasks: ((count: number) => void) | null = null;
-  private readonly backgroundTasks = new ClaudeBackgroundTasks((count) =>
-    this.onBackgroundTasks?.(count),
+  private onBackgroundTasks: ((count: number, since: number | null) => void) | null = null;
+  private readonly backgroundTasks = new ClaudeBackgroundTasks((count, since) =>
+    this.onBackgroundTasks?.(count, since),
   );
   private readonly timelineAssembler = new TimelineAssembler();
   private readonly taskState = new ClaudeTaskState();
@@ -2548,7 +2548,7 @@ class ClaudeAgentSession implements AgentSession {
     }
   }
 
-  watchBackgroundTasks(callback: (count: number) => void): void {
+  watchBackgroundTasks(callback: (count: number, since: number | null) => void): void {
     this.onBackgroundTasks = callback;
   }
 

@@ -152,6 +152,13 @@ pub fn UsagePanel() -> impl IntoView {
         }
         running
     });
+    // Which providers the host has, for the "not set up" line.
+    Effect::new(move |_| {
+        let cfg = crate::state::config::get();
+        if crate::state::checkout::online() && cfg.providers.with(Option::is_none) {
+            cfg.load_providers();
+        }
+    });
     let open_settings = move |_| {
         app.ui.set_tool(Tool::Settings);
         app.ui.open_settings(Some("usage".into()));
@@ -195,6 +202,11 @@ pub fn UsagePanel() -> impl IntoView {
                         .unwrap_or_default()
                         .into_iter()
                         .filter(|p| !p.reports())
+                        .filter(|p| {
+                            crate::state::config::get()
+                                .providers
+                                .with(|h| crate::state::config::on_host(h.as_ref(), &p.provider_id))
+                        })
                         .map(|p| p.name())
                         .collect();
                     (!unset.is_empty()).then(|| view! { <span class="t-mono faint pn-small">{format!("not set up: {}", unset.join(", "))}</span> })

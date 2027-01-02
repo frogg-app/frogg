@@ -6,6 +6,34 @@ Short notes for each Frogg Next release, newest first.
 
 - Files plays video (MP4, MOV, WebM, MKV) and sound (MP3, M4A, WAV, FLAC, OGG), and shows PDFs, fonts
   and more pictures: HEIC, TIFF, AVIF, BMP and ICO. Video and sound can be up to 200 MB.
+- Theme studio (Settings → Appearance → Create a theme): describe a theme and an agent on your host
+  makes it, or set colours, shapes and layout by hand. You see it on a separate page with sample
+  data, in desktop, tablet and phone size, and your app changes only when you choose Use this theme.
+- Seven new layouts: Top bar, Session tabs, Workbench, Control room, Islands, Dock and Right hand.
+  Every theme can use every layout, and Settings shows a drawing of each.
+- You can make your own layouts in the studio, and plugins can add layouts as well as themes.
+- The sidebar layout, which Claude uses, lists Sessions, Archive and Inbox instead of hiding them.
+  The Command palette layout has a menu of all tools.
+- The changes and terminals pane shows only beside a conversation, no longer beside Settings.
+- An archived session opened from Archive has a Restore button. It brings the session back, checkout
+  included, and opens it ready to carry on.
+- Archive lists the sessions you used last first, and can sort by when they were archived, oldest
+  first, name, project or size. Shelved ones are in the same list.
+- History in the session list shows its sessions again in the Clean list look, which left them blank,
+  and can be sorted too.
+- Frogg Workers can pair a PC with a short code: type the host's address and the code in Frogg Worker.
+  That also approves the PC. Needs Frogg Worker 0.8.8.
+- Workers have an Update button when a newer Frogg Worker is out, from 0.8.8 on. They still update by
+  themselves too.
+- The list of workers shows which version each one runs.
+- The Linux app can install Frogg Worker on this PC, start it and pair it, like the Windows app.
+- Frogg Workers draws the jobs each worker was sent over the last 24 hours. Plugins can use such lines
+  in their lists.
+- Four new themes: Midnight, Forest, Dawn and Phosphor.
+- Appearance has a colour picker for each colour override, and overrides now stay with the theme
+  they were set on. Copy JSON exports the active theme; paste edited JSON to add a theme of your own.
+- Hint text is easier to read in Material, High Tech and Blue Tech, and Material's selection tint is
+  cyan like its accent, not blue.
 - The web client is off by default on new installs. The host's page has a Web client card to turn it
   on, choose who can open it and give it a password. Hosts that already start it keep doing so.
 - With that password set, browsers get a sign-in page and need no pairing.
@@ -29,6 +57,8 @@ Short notes for each Frogg Next release, newest first.
   open the browsers of agents' scripts on a lent computer.
 - An archived chat opened from Search has an Unarchive button, which recreates its worktree when that
   was removed. It can also be read when its folder is gone.
+- A slash command sent right after a clean cut runs. The summary goes along with your next message
+  instead, or is dropped by `/clear`.
 - Switching sessions no longer hangs. Opening a chat with thousands of messages held up every
   other session on the host for seconds, their live output included.
 - Pinned sessions have their own Pinned group at the very top of the list, across all your hosts.

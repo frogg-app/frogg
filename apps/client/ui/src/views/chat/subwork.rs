@@ -579,13 +579,18 @@ pub mod model {
                 None => Status::Running,
             };
             let cmd = s(d, "command").unwrap_or("command");
-            let label: String = cmd
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .take(80)
-                .collect();
+            let named = crate::state::gist::row(cmd);
+            // The details show the command itself, whole.
+            let whole = named.is_some() || cmd.chars().count() > 80;
+            let short = || {
+                cmd.split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(80)
+                    .collect::<String>()
+            };
+            let label = named.unwrap_or_else(short);
             let mut it = Item::new(
                 format!("bg:{cid}"),
                 Kind::BackgroundTask,
@@ -596,6 +601,7 @@ pub mod model {
             it.started_at = started;
             it.ended_at = note.and_then(|n| n.timestamp).and_then(iso_ms);
             it.tool_call_id = Some(cid);
+            it.detail = whole.then(|| cmd.to_owned());
             it.build = build_wait(cmd);
             if it.build.is_some() {
                 it.label = match status {
@@ -915,8 +921,12 @@ impl SubWork {
             };
             let tl = timeline::get(&host, &parent);
             let subs = subagents.get();
-            let sc = scripts.get();
-            let te = terminals.get();
+            let (mut sc, mut te) = (scripts.get(), terminals.get());
+            // Sandboxes have neither terminals nor scripts to run.
+            if crate::state::guest::on() {
+                sc.clear();
+                te.clear();
+            }
             let now = minute.get() * 60_000.0;
             // Background commands are tool calls, so a streaming reply changes nothing here.
             tl.rows.with(|r| {
@@ -1968,6 +1978,17 @@ mod tests {
         );
         let settled = from_timeline("p", &rows(true), t0);
         assert_eq!(settled[0].status, Status::Failed);
+        assert_eq!(settled[0].detail, None, "the label is all of it");
+        let long = "cd /srv/app && timeout 600 node server/stay.test.mjs 2>&1 | tail -5";
+        let mut named = shell.clone();
+        named["detail"]["command"] = json!(long);
+        let src = TimelineSrc {
+            timestamp: None,
+            item: &named,
+        };
+        let named = from_timeline("p", &[src], t0);
+        assert_eq!(named[0].label, "Run the test stay");
+        assert_eq!(named[0].detail.as_deref(), Some(long));
         assert_eq!(time_text(&settled[0], 0.0), "10s");
     }
 

@@ -155,6 +155,27 @@ enum Open {
     Rewind,
 }
 
+/// What a sandbox made from this session starts from: the checkout it works in.
+fn origin(s: &Session) -> crate::state::guest::Origin {
+    let place = s.project.as_ref();
+    let git = place.filter(|p| p.checkout.get("isGit").and_then(Value::as_bool) == Some(true));
+    let root = git.and_then(|p| {
+        ["worktreeRoot", "cwd"]
+            .iter()
+            .find_map(|k| p.checkout.get(*k)?.as_str())
+            .filter(|p| !p.is_empty())
+    });
+    crate::state::guest::Origin {
+        checkout: git.map(|p| {
+            (
+                root.unwrap_or(&s.agent.cwd).to_owned(),
+                p.project_name.clone(),
+            )
+        }),
+        provider: Some(s.agent.provider.clone()),
+    }
+}
+
 fn ok_toast(title: &str, detail: Option<String>) {
     let mut t = Toast::new(ToastKind::Done, title);
     if let Some(d) = detail {
@@ -200,6 +221,8 @@ pub fn SessionMenu(session: Memo<Option<Session>>, rows: Signal<Vec<Row>>) -> im
                 || cap("supportsRewindConversation")
                 || cap("supportsRewindFiles"));
         let op = ops::op_of(&id);
+        // In a sandbox: only what stays within the chat.
+        let sandboxed = crate::state::guest::on_untracked();
         let mut list =
             vec![MenuItem::new("Rename…", move || open.set(Some(Open::Rename))).icon(Ico::Pencil)];
         if has_feature("agentForkContext") {
@@ -285,7 +308,18 @@ pub fn SessionMenu(session: Memo<Option<Session>>, rows: Signal<Vec<Row>>) -> im
                 .hint("List it as a session of its own"),
             );
         }
-        if crate::native::is_tauri()
+        if crate::state::guest::offered() {
+            let from = s.clone();
+            list.push(
+                MenuItem::new("New sandbox…", move || {
+                    crate::state::guest::making().set(Some(origin(&from)))
+                })
+                .icon(Ico::Globe)
+                .hint("A copy of this project to use from anywhere"),
+            );
+        }
+        if !sandboxed
+            && crate::native::is_tauri()
             && !app.viewport.phone()
             && crate::native::launch().popout.is_none()
         {
@@ -302,7 +336,7 @@ pub fn SessionMenu(session: Memo<Option<Session>>, rows: Signal<Vec<Row>>) -> im
             );
         }
         let ci = crate::state::ci_float::store();
-        if ci.hidden_active(&a.cwd) {
+        if !sandboxed && ci.hidden_active(&a.cwd) {
             let cwd = a.cwd.clone();
             list.push(
                 MenuItem::new("Show floating CI jobs", move || ci.show(&cwd))
@@ -311,7 +345,8 @@ pub fn SessionMenu(session: Memo<Option<Session>>, rows: Signal<Vec<Row>>) -> im
             );
         }
         // Plugin session actions (`contributes.sessionActions`, #187): `{ agentId, cwd }`.
-        for c in crate::state::plugin_contrib::store().get().session_actions {
+        let actions = crate::state::plugin_contrib::store().get().session_actions;
+        for c in actions.into_iter().filter(|_| !sandboxed) {
             let p = crate::state::plugin_contrib::params(Some(&id), Some(&a.cwd));
             let hint = c.plugin_id.clone();
             list.push(
@@ -355,11 +390,13 @@ pub fn SessionMenu(session: Memo<Option<Session>>, rows: Signal<Vec<Row>>) -> im
             })
             .icon(Ico::Copy),
         );
-        list.push(
-            MenuItem::new("Archive session…", move || open.set(Some(Open::Archive)))
-                .icon(Ico::Archive)
-                .danger(),
-        );
+        if !sandboxed {
+            list.push(
+                MenuItem::new("Archive session…", move || open.set(Some(Open::Archive)))
+                    .icon(Ico::Archive)
+                    .danger(),
+            );
+        }
         Some(list)
     };
     let close = Callback::new(move |_| open.set(None));

@@ -13,10 +13,34 @@ pub enum Verdict {
 }
 
 #[derive(Default)]
-pub struct Policy {
+struct Load {
     busy: u32,
     calm: u32,
-    paused_for_load: bool,
+    high: bool,
+}
+
+impl Load {
+    /// Whether it is high: after `SUSTAIN` looks in a row, and until as many that aren't.
+    fn see(&mut self, high: bool) -> bool {
+        (self.busy, self.calm) = if high {
+            (self.busy + 1, 0)
+        } else {
+            (0, self.calm + 1)
+        };
+        if self.busy >= SUSTAIN {
+            self.high = true;
+        } else if self.calm >= SUSTAIN {
+            self.high = false;
+        }
+        self.high
+    }
+}
+
+#[derive(Default)]
+pub struct Policy {
+    cpu: Load,
+    memory: Load,
+    gpu: Load,
     over: u32,
     covered: u32,
 }
@@ -29,17 +53,13 @@ impl Policy {
         let idle = s.idle >= Duration::from_secs(c.idle_minutes * 60);
         // Without a sandbox reading, count all load as someone else's: pausing too often is safer.
         let others = s.cpu - s.sandbox_cpu.unwrap_or(0.0);
-        if others > f64::from(c.busy_cpu_percent) {
-            self.busy += 1;
-            self.calm = 0;
-        } else {
-            self.calm += 1;
-            self.busy = 0;
-        }
-        if self.busy >= SUSTAIN {
-            self.paused_for_load = true;
-        } else if self.calm >= SUSTAIN {
-            self.paused_for_load = false;
+        self.cpu.see(others > f64::from(c.busy_cpu_percent));
+        // What a sandbox uses of these can't be told apart, so they only keep new work from
+        // starting. Without that, a build would stop itself.
+        if !s.working {
+            let over = |used: Option<u8>, most: u8| used.is_some_and(|u| u > most);
+            self.memory.see(over(s.memory, c.busy_memory_percent));
+            self.gpu.see(over(s.gpu, c.busy_gpu_percent));
         }
         self.covered = if s.covered { self.covered + 1 } else { 0 };
         if owner_paused {
@@ -48,8 +68,12 @@ impl Policy {
             Verdict::Pause("on battery")
         } else if s.fullscreen || self.covered >= SUSTAIN {
             Verdict::Pause("fullscreen app")
-        } else if self.paused_for_load {
+        } else if self.cpu.high {
             Verdict::Pause("the PC is busy")
+        } else if self.memory.high {
+            Verdict::Pause("the PC's memory is in use")
+        } else if self.gpu.high {
+            Verdict::Pause("the graphics card is busy")
         } else if idle {
             Verdict::Run {
                 cpu: c.idle_cpu_percent,
@@ -143,6 +167,38 @@ mod tests {
             p.decide(&c, &snap(601, 5.0, Some(0.0)), false),
             Verdict::Run { .. }
         ));
+    }
+
+    #[test]
+    fn full_memory_or_a_busy_card_keeps_work_from_starting_but_does_not_stop_it() {
+        let c = Config::default();
+        let with = |memory, gpu, working| Snapshot {
+            memory: Some(memory),
+            gpu: Some(gpu),
+            working,
+            ..snap(601, 5.0, Some(0.0))
+        };
+        for (high, why) in [
+            (with(95, 0, false), "the PC's memory is in use"),
+            (with(40, 90, false), "the graphics card is busy"),
+        ] {
+            let mut p = Policy::default();
+            for _ in 0..SUSTAIN - 1 {
+                assert!(matches!(p.decide(&c, &high, false), Verdict::Run { .. }));
+            }
+            assert_eq!(p.decide(&c, &high, false), Verdict::Pause(why));
+            for _ in 0..SUSTAIN - 1 {
+                let v = p.decide(&c, &with(40, 0, false), false);
+                assert_eq!(v, Verdict::Pause(why));
+            }
+            let v = p.decide(&c, &with(40, 0, false), false);
+            assert!(matches!(v, Verdict::Run { .. }));
+        }
+        let mut p = Policy::default();
+        for _ in 0..30 {
+            let v = p.decide(&c, &with(95, 90, true), false);
+            assert!(matches!(v, Verdict::Run { .. }));
+        }
     }
 
     #[test]

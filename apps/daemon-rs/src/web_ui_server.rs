@@ -255,9 +255,13 @@ fn with_default_port(host: &str, use_tls: bool) -> String {
 }
 
 /// `injectConnectionHint`: points the page at the daemon's port.
-fn inject_hint(html: &str, host: &str, use_tls: bool, label: &str) -> String {
+/// `guest` says the page is a sandbox's (`guest_daemon/`).
+fn inject_hint(html: &str, host: &str, use_tls: bool, label: &str, guest: bool) -> String {
     let listen = with_default_port(host, use_tls);
-    let hint = json!({ "listen": listen, "useTls": use_tls, "label": label });
+    let mut hint = json!({ "listen": listen, "useTls": use_tls, "label": label });
+    if guest {
+        hint["guest"] = json!(true);
+    }
     let script = format!(
         "<script>window.__FROGG_INITIAL_DAEMON_CONNECTION__={}</script>",
         inline_json(&hint)
@@ -279,6 +283,38 @@ struct Site {
     is_https: Option<IsHttps>,
     login: Option<web_login::Hooks>,
     password: Arc<Mutex<Option<String>>>,
+    /// The daemon answers on this same port: the page goes back to exactly where it came from.
+    one_port: bool,
+}
+
+/// The web client on the daemon's own port, behind the sign-in (guest mode).
+pub async fn serve_on_daemon_port(
+    dist: Option<PathBuf>,
+    label: &str,
+    port: u16,
+    (hooks, hash): (web_login::Hooks, String),
+    peer: SocketAddr,
+    request: axum::extract::Request,
+) -> Response {
+    let site = Site {
+        dist: dist.unwrap_or_default(),
+        label: label.into(),
+        port,
+        daemon_port: port,
+        gate: None,
+        // Whoever forwards says it, believed without trusting them for anything else: a visitor
+        // who made it up would only misdirect their own page.
+        is_https: Some(Arc::new(|_, headers| {
+            let proto = headers.get("x-forwarded-proto");
+            let proto = proto.and_then(|v| v.to_str().ok());
+            let first = proto.and_then(|v| v.split(',').next());
+            first.is_some_and(|p| p.trim().eq_ignore_ascii_case("https"))
+        })),
+        login: Some(hooks),
+        password: Arc::new(Mutex::new(Some(hash))),
+        one_port: true,
+    };
+    serve(Arc::new(site), peer, request).await
 }
 
 async fn serve(site: Arc<Site>, peer: SocketAddr, request: axum::extract::Request) -> Response {
@@ -298,13 +334,15 @@ async fn serve(site: Arc<Site>, peer: SocketAddr, request: axum::extract::Reques
             return web_login::sign_in(hooks, peer, headers, body, hash, site.port, use_tls).await;
         }
         if !web_login::signed_in(&headers, site.port, &hash, hooks) {
-            return web_login::locked(&headers, &site.label);
+            return web_login::locked(&headers, &site.label, hooks.username);
         }
         if at_login {
             return axum::response::Redirect::to("/").into_response();
         }
     }
-    if use_tls {
+    if site.one_port {
+        // `Host` already names it.
+    } else if use_tls {
         let forwarded = headers
             .get("x-forwarded-host")
             .and_then(|v| v.to_str().ok());
@@ -347,7 +385,7 @@ async fn serve(site: Arc<Site>, peer: SocketAddr, request: axum::extract::Reques
             .get("host")
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
-        inject_hint(&html, host, use_tls, &site.label).into_bytes()
+        inject_hint(&html, host, use_tls, &site.label, site.one_port).into_bytes()
     } else {
         let Ok(bytes) = tokio::fs::read(&resolved.file).await else {
             return StatusCode::NOT_FOUND.into_response();
@@ -473,6 +511,7 @@ impl WebUiServer {
             is_https: self.options.is_https.clone(),
             login: self.options.login.clone(),
             password: self.password.clone(),
+            one_port: false,
         });
         let app = axum::Router::new().fallback(
             move |axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
@@ -855,7 +894,7 @@ mod tests {
         assert_eq!(hostname_of("Box.lan:9"), "box.lan");
         assert_eq!(with_default_port("box", false), "box:80");
         assert_eq!(with_default_port("[::1]:5", false), "[::1]:5");
-        let html = inject_hint("<html><HEAD></HEAD></html>", "h:1", false, "<x>");
+        let html = inject_hint("<html><HEAD></HEAD></html>", "h:1", false, "<x>", false);
         assert!(
             html.contains("\\u003Cx\\u003E\"}</script></HEAD>"),
             "{html}"
@@ -984,6 +1023,7 @@ mod tests {
         let known = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let device_known = known.clone();
         s.options.login = Some(web_login::Hooks {
+            username: false,
             sign_in: Arc::new(|_, _, body, hash| {
                 Box::pin(async move {
                     let body: Value = serde_json::from_slice(&body).unwrap();

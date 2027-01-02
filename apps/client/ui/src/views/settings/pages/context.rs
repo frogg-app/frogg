@@ -38,6 +38,15 @@ fn provider_entries() -> Vec<Value> {
     })
 }
 
+/// Whether a provider gets its own rows here: on, and its CLI is on the host. One a plugin brings
+/// belongs to the plugin and follows the global limit, unless it already has `settings` to undo.
+fn has_rows(entry: &Value, settings: Option<&Value>) -> bool {
+    let set = settings
+        .and_then(Value::as_object)
+        .is_some_and(|o| o.values().any(|v| !v.is_null()));
+    config::entry_on_host(entry) && (set || !entry.get("plugin").is_some_and(Value::is_object))
+}
+
 /// Summary model options: all providers' models, or one provider's when `provider` is set.
 fn model_options(provider: Option<&str>) -> Vec<SelectOption> {
     let mut out = vec![SelectOption::new(
@@ -256,6 +265,7 @@ fn AddOverride(taken: Vec<String>) -> impl IntoView {
     let cfg = config::get();
     let options: Vec<SelectOption> = untrack(provider_entries)
         .iter()
+        .filter(|e| has_rows(e, None))
         .map(|e| s(e, "provider"))
         .filter(|p| !taken.contains(p))
         .map(|p| SelectOption::new(p.clone(), p))
@@ -309,9 +319,10 @@ pub fn ContextCleanCut() -> impl IntoView {
     // An older daemon reports no limit and makes no such cuts.
     let has_limit = Memo::new(move |_| cfg.at("/cleanCut/contextLimitTokens").is_some());
     let limited = Memo::new(move |_| {
+        let set = cfg.at("/cleanCut/providers").unwrap_or(Value::Null);
         provider_entries()
             .iter()
-            .filter(|e| e.get("enabled") != Some(&Value::Bool(false)))
+            .filter(|e| has_rows(e, set.get(s(e, "provider"))))
             .map(|e| {
                 let id = s(e, "provider");
                 let label = s(e, "label");
@@ -420,6 +431,23 @@ mod tests {
         assert_eq!(k, "claude/haiku/x");
         assert_eq!(parse_model(&k), m);
         assert_eq!(parse_model(AUTO), Value::Null);
+    }
+
+    #[test]
+    fn only_providers_on_the_host_have_rows() {
+        let e = |status: &str| json!({ "provider": "x", "enabled": true, "status": status });
+        assert!(has_rows(&e("ready"), None));
+        assert!(has_rows(&e("error"), None));
+        let set = json!({ "contextLimit": false });
+        assert!(!has_rows(&e("unavailable"), Some(&set)));
+        assert!(!has_rows(
+            &json!({ "enabled": false, "status": "ready" }),
+            None
+        ));
+        let plugin = json!({ "enabled": true, "status": "ready", "plugin": { "id": "fx" } });
+        assert!(!has_rows(&plugin, None));
+        assert!(!has_rows(&plugin, Some(&json!({ "contextLimit": null }))));
+        assert!(has_rows(&plugin, Some(&set)));
     }
 
     #[test]

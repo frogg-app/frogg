@@ -1,23 +1,86 @@
 ---
 title: Themes and colours
-description: Pick a colour theme in Frogg Next and override individual colours.
+description: Pick a theme and a layout in Frogg Next, or make your own in the theme studio.
 sidebar:
   order: 12
 ---
 
-Frogg Next has colour themes, set per device under **Settings → Appearance**. The layout is the
-same in every theme; only colours change.
+Frogg Next has themes, set per device under **Settings → Appearance**. A theme sets colours,
+corner shapes, fonts, how buttons, tabs and tool calls look, and the layout it starts in.
 
-| Theme          | Look                                                                       |
-| -------------- | -------------------------------------------------------------------------- |
-| Clean          | Quiet neutral surfaces, plain headers and an icon rail.                    |
-| Clean Light    | Clean on light surfaces.                                                   |
-| Material       | Neutral graphite surfaces with one calm blue accent. The default.          |
-| Material Light | Material on light surfaces; text meets WCAG AA contrast.                   |
-| Blue Tech      | The original deep-teal look with cyan glow and the Tech session list.      |
+| Theme           | Look                                                                  |
+| --------------- | --------------------------------------------------------------------- |
+| Material        | Rounded and quiet: neutral greys with one cyan accent. The default.   |
+| Material Light  | Material on light surfaces.                                           |
+| High Tech       | Cut corners on neutral graphite with a calm blue accent.              |
+| High Tech Light | High Tech on light surfaces.                                          |
+| Blue Tech       | The original deep-teal look with cyan glow and the Tech session list. |
+| Clean           | Monochrome near-black, hairline borders and an icon rail.             |
+| Clean Light     | Clean on white.                                                       |
+| Claude          | Warm charcoal, a terracotta accent, a sidebar and serif replies.      |
+| Claude Light    | Claude on warm paper.                                                 |
+| Midnight        | Deep indigo with a violet accent, raised cards and a sidebar.         |
+| Forest          | Green-black with a leaf-green accent and hairline controls.           |
+| Dawn            | Rose-tinted light surfaces with a plum accent and pill controls.      |
+| Phosphor        | An amber terminal: warm black, cut corners, the code font everywhere. |
 
-New installs start on Material. A theme you already use, Clean included, stays until you
-pick another.
+New installs start on Material. A theme you already use stays until you pick another. Text in
+every built-in theme meets WCAG AA contrast.
+
+## Colour overrides
+
+Under **Colour overrides**, click a swatch to pick a colour or type a `#rrggbb` value. Hover
+tints and washes follow the colour you set. Overrides belong to the theme they were set on:
+switch themes and they are set aside, switch back and they return.
+
+## Layouts
+
+A layout says where things go. Every theme works with every layout; **Settings → Appearance →
+Layout** draws each one, with the theme's own first. Your choice is kept per theme. Phones always
+use tabs along the bottom.
+
+| Layout          | Arrangement                                                                    |
+| --------------- | ------------------------------------------------------------------------------ |
+| Rail and panel  | Icon rail, the open tool's list, the conversation, a status bar.               |
+| Sidebar         | One sidebar with the tools by name and your sessions.                          |
+| Top bar         | Tools by name along the top, the list at the left.                             |
+| Session tabs    | Recent sessions as tabs, like a browser. The full list opens as a drawer.      |
+| Workbench       | Like a code editor: changes or terminals under the conversation.               |
+| Split           | Changes or terminals beside the conversation.                                  |
+| Control room    | Tools on top, a wide list and changes beside the conversation.                 |
+| Islands         | The list and the conversation as separate cards.                               |
+| Dock            | Tools in a dock at the bottom, the list as a drawer.                           |
+| Right hand      | Rail and list at the right.                                                    |
+| Icon rail       | A slim rail, a narrow list and an inline message box.                          |
+| Focus           | Only the conversation. The sidebar opens over it.                              |
+| Command palette | No rail. A menu over the list has the tools, and so does the command palette.  |
+
+## Make a theme
+
+**Settings → Appearance → Create a theme** opens the theme studio. It starts from the theme you
+use. Your app keeps its look until you choose **Use this theme**.
+
+- **Describe it**: say what you want, such as "a calm forest at dusk, tools along the top". An
+  agent on the connected host answers with a theme, and a layout if you asked for one. Describe a
+  change to adjust it. This uses your provider like any short session; the agent is deleted once it
+  has answered. It needs a host with a project.
+- **By hand**: name, colours, corners, component styles and layout. This works without a host.
+- **Preview**: a separate page with sample sessions, in desktop, tablet or phone size. It connects
+  to nothing and saves nothing, so you can click through it freely.
+- **Checks**: the studio says when text is hard to read or a part of the app can't be reached.
+  **Fix colours** moves only the colours that are too faint.
+
+**Undo** steps back, and **Copy as JSON** copies the theme with its layout to share. Saved themes
+are under **Your themes**, where you can edit or remove them. A layout you made is listed under
+**Layout** and works with other themes too.
+
+## Your themes
+
+**Copy JSON** copies the active theme, with your overrides, as JSON: colours, radii, fonts,
+component styles, layouts and density. Edit it, give it a new `id` and `label`, paste it into
+the box and choose **Add theme**. It then appears with the other themes on this device. The
+fields are those of a [plugin theme](/docs/contributing/modular-ui/); raw `css` in pasted JSON
+is ignored, and the theme keeps the CSS of the one it `extends`.
 
 ## Session list
 

@@ -47,6 +47,8 @@ mod device_rpc;
 mod device_store;
 mod downloads;
 mod generated_tests;
+mod guest_daemon;
+mod guests;
 mod hostnames;
 mod hostsvc;
 mod http_native;
@@ -153,6 +155,8 @@ struct AppState {
     /// Native plugins (`plugins/service.rs`, with the JS host for what needs Node), set when
     /// `FROGG_RS_NATIVE_PLUGINS` is on.
     plugins: Option<Arc<plugins::service::PluginService>>,
+    /// Guest mode (`guest_daemon/`): one guest, no owner, page and daemon on one port.
+    guest: Option<Arc<guest_daemon::Guest>>,
 }
 
 impl AppState {
@@ -216,7 +220,25 @@ async fn run() -> anyhow::Result<()> {
             standalone::NO_WORKER_DEFAULT,
         );
     }
-    let no_worker = cli.supervise.as_ref().is_some_and(|s| s.no_worker);
+    let guest = guest_daemon::Guest::from_env(
+        branding::GUEST_ACCESS_ENABLED,
+        std::env::var_os(guest_daemon::CONFIG_ENV),
+        home.as_deref(),
+    )
+    .map_err(anyhow::Error::msg)?;
+    if let Some(guest) = &guest {
+        // The restrictions are this process's: a Node worker has none of them.
+        if cli.supervise.as_ref().is_some_and(|s| !s.no_worker)
+            || std::env::var_os("FROGG_RS_UPSTREAM").is_some()
+        {
+            anyhow::bail!("Guest mode runs without the Node worker");
+        }
+        guest
+            .sign_out_if_changed(home.as_deref().expect("checked by from_env"))
+            .map_err(anyhow::Error::msg)?;
+        guest_daemon::turn_project_commands_off();
+    }
+    let no_worker = cli.supervise.as_ref().is_some_and(|s| s.no_worker) || guest.is_some();
     if no_worker {
         // Before anything reads them: with nothing to forward to, every area is native.
         standalone::apply_native_defaults();
@@ -315,7 +337,10 @@ async fn run() -> anyhow::Result<()> {
         server_id: persisted.server_id.clone(),
         upstream,
         expects_upstream,
-        auth: daemon_config::AuthStore::new(home.clone(), persisted.auth),
+        auth: match guest {
+            Some(_) => daemon_config::AuthStore::new(home.clone(), persisted.auth).for_guest(),
+            None => daemon_config::AuthStore::new(home.clone(), persisted.auth),
+        },
         fixed_origins: auth::fixed_allowed_origins(branding::SCHEME, &config.listen),
         allow_pairing_hostname: persisted.allow_pairing_hostname,
         hostname: hostname(),
@@ -326,7 +351,9 @@ async fn run() -> anyhow::Result<()> {
         web_ui_dist: config.web_ui_dist.clone(),
         terminal_registry: config
             .native_terminals
-            .then(|| terminals::Registry::new(home.clone())),
+            .then_some(())
+            .filter(|_| guest.is_none())
+            .map(|_| terminals::Registry::new(home.clone())),
         native_workspaces: config.native_workspaces,
         files: home
             .as_deref()
@@ -336,15 +363,22 @@ async fn run() -> anyhow::Result<()> {
         agents: home
             .as_deref()
             .filter(|_| agents::enabled())
-            .map(agents::Hub::load),
+            .map(|home| match &guest {
+                Some(guest) => agents::Hub::load_for_guest(home, guest.grants.clone()),
+                None => agents::Hub::load(home),
+            }),
         push: home
             .as_deref()
             .filter(|_| push::enabled())
             .map(|home| push::native::PushService::new(home, persisted.server_id.clone())),
-        plugins: home.as_deref().filter(|_| plugins::enabled()).map(|home| {
-            let host = plugins::host::launch().map(|l| plugins::host::PluginHost::new(l, home));
-            plugins::service::PluginService::new(home, host)
-        }),
+        plugins: home
+            .as_deref()
+            .filter(|_| plugins::enabled() && guest.is_none())
+            .map(|home| {
+                let host = plugins::host::launch().map(|l| plugins::host::PluginHost::new(l, home));
+                plugins::service::PluginService::new(home, host)
+            }),
+        guest,
         channel_secret: channel.as_ref().map(|(secret, _)| secret.clone()),
         devices: home.as_deref().filter(|_| !expects_upstream).map(|home| {
             Arc::new(device_store::Devices::new(
@@ -382,7 +416,7 @@ async fn run() -> anyhow::Result<()> {
         hub.set_node(live.clone());
     }
     // Hub relationships and executions follow the agents they create.
-    let hub_installed = state.agents.is_some() && home.is_some();
+    let hub_installed = state.agents.is_some() && home.is_some() && state.guest.is_none();
     hostsvc::hello::set_daemon(hostsvc::hello::Daemon {
         server_id: state.server_id.clone(),
         hostname: state.hostname.clone(),
@@ -398,7 +432,10 @@ async fn run() -> anyhow::Result<()> {
             devices: state.devices.is_some(),
             dev_daemon: home.is_some(),
             service: home.is_some(),
-            web_ui: home.is_some() && !state.expects_upstream && config.upstream.is_none(),
+            web_ui: home.is_some()
+                && !state.expects_upstream
+                && config.upstream.is_none()
+                && state.guest.is_none(),
             user_profiles: state.devices.is_some()
                 && home
                     .as_deref()
@@ -406,7 +443,16 @@ async fn run() -> anyhow::Result<()> {
                     .is_some(),
         },
     });
-    if let (Some(hub), Some(home)) = (state.agents.as_ref(), home.as_deref()) {
+    // Off for a guest: the Hub and the connector let others in, the relay and the Companion go out
+    // by themselves. A sandbox has no sandboxes either.
+    let for_owner = state.guest.is_none();
+    if let Some(home) = home
+        .as_deref()
+        .filter(|_| for_owner && !state.expects_upstream)
+    {
+        guests::init(branding::GUEST_ACCESS_ENABLED, home);
+    }
+    if let (Some(hub), Some(home), true) = (state.agents.as_ref(), home.as_deref(), for_owner) {
         hubexec::install(
             home,
             &state.server_id,
@@ -506,7 +552,7 @@ async fn run() -> anyhow::Result<()> {
 
     // Native relay (FROGG_RS_NATIVE_RELAY): this front resolves relay config, owns the keypair,
     // sockets and E2EE, and runs with or without Node behind it.
-    if relay::transport::enabled() {
+    if relay::transport::enabled() && for_owner {
         if let Some(home) = home.as_ref() {
             relay::transport::spawn(Arc::new(relay::transport::RelayCtx {
                 node: channel.clone(),
@@ -549,12 +595,12 @@ async fn run() -> anyhow::Result<()> {
     }
 
     // The Claude connector follows native agents: its tools act through the hub.
-    if let (Some(hub), Some(home)) = (state.agents.as_ref(), home.as_deref()) {
+    if let (Some(hub), Some(home), true) = (state.agents.as_ref(), home.as_deref(), for_owner) {
         connector::install(home, &state.server_id, hub.clone());
     }
 
     // The Companion follows native agents: its tools act through the hub.
-    if let (Some(hub), Some(home)) = (state.agents.as_ref(), home.as_deref()) {
+    if let (Some(hub), Some(home), true) = (state.agents.as_ref(), home.as_deref(), for_owner) {
         let weak = Arc::downgrade(&state);
         let hub_for_mcp = hub.clone();
         let companion = companion::install(
@@ -646,6 +692,10 @@ async fn run() -> anyhow::Result<()> {
         host.start();
     }
 
+    if let Some(guest) = state.guest.clone() {
+        tokio::spawn(async move { guest.add_project().await });
+    }
+
     let app = build_router(state.clone());
 
     // With no worker, this front answers the hello: like Node's bootstrap, it resolves the
@@ -690,7 +740,12 @@ async fn run() -> anyhow::Result<()> {
         }
     }
     // The web client's own server (`web_ui_server.rs`) when no worker would run Node's.
-    if let (Some(home), false, None) = (home.as_deref(), state.expects_upstream, &config.upstream) {
+    if let (Some(home), false, None, true) = (
+        home.as_deref(),
+        state.expects_upstream,
+        &config.upstream,
+        for_owner,
+    ) {
         let gate_state = state.clone();
         let gate: web_ui_server::Gate = std::sync::Arc::new(move |peer, headers| {
             let state = gate_state.clone();
@@ -839,6 +894,7 @@ async fn run() -> anyhow::Result<()> {
         if let Some(host) = plugin_host {
             host.stop().await;
         }
+        guests::shutdown().await;
         let _ = code_tx.send(code);
         // Open client sockets would hold a graceful shutdown open; their upstream is gone,
         // so they get a moment to see the close and then the process leaves.
@@ -1143,6 +1199,80 @@ async fn web_ui_handler(
     response
         .body(body.into())
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// Guest mode, inside the host check: only the routes a guest daemon has, and for every other path
+/// the web client behind its sign-in, so page and daemon share one port. Inert otherwise.
+async fn guest_gate(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let Some(guest) = state.guest.clone() else {
+        return next.run(request).await;
+    };
+    let path = request.uri().path();
+    if guest_daemon::serves(path) {
+        // For the agents in here, with their own tokens; never through the tunnel.
+        if path == "/mcp/agents" && !from_this_machine(peer, request.headers()) {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        return next.run(request).await;
+    }
+    if http_proxy::is_daemon_path(path) || path == "/pair" || path.starts_with("/code/") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let dist = state.web_ui_dist.clone().or_else(|| {
+        let home = state.home.as_deref()?;
+        web_ui_server::options_from(home, 0, String::new(), None).dist_dir
+    });
+    let port = listen::Target::parse(&state.listen)
+        .ok()
+        .and_then(|t| t.port());
+    let sign_in = (
+        guest_login_hooks(state.clone(), guest.clone(), port.unwrap_or(0)),
+        guest.password_hash.clone(),
+    );
+    web_ui_server::serve_on_daemon_port(
+        dist,
+        &state.hostname,
+        port.unwrap_or(0),
+        sign_in,
+        peer,
+        request,
+    )
+    .await
+}
+
+fn guest_login_hooks(
+    state: Arc<AppState>,
+    guest: Arc<guest_daemon::Guest>,
+    port: u16,
+) -> web_login::Hooks {
+    let known = state.clone();
+    web_login::Hooks {
+        username: true,
+        sign_in: Arc::new(move |peer, headers, bytes, hash| {
+            let (state, guest) = (state.clone(), guest.clone());
+            Box::pin(async move {
+                let Some(devices) = state.devices.as_ref() else {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                };
+                let body = device_access::parse_body(header(&headers, "content-type"), &bytes);
+                let address = netclass::throttle_key(&state.client(peer, &headers).ip);
+                let browser = web_login::remembered(&headers, port, &hash);
+                let body = body.unwrap_or_default();
+                guest
+                    .sign_in(devices, &address, browser.as_deref(), &body)
+                    .await
+            })
+        }),
+        device_known: Arc::new(move |id| {
+            let devices = known.devices.as_ref();
+            devices.is_some_and(|devices| devices.credential(id).is_some())
+        }),
+    }
 }
 
 /// `createClaimGate`: while nobody can authenticate yet (no password, no paired
@@ -1579,6 +1709,7 @@ fn web_login_hooks(state: Arc<AppState>) -> web_login::Hooks {
                 .as_ref()
                 .is_some_and(|devices| devices.credential(id).is_some())
         }),
+        username: false,
     }
 }
 
@@ -2158,6 +2289,10 @@ fn build_router(state: Arc<AppState>) -> Router {
         // Any method: daemon paths are proxied whatever their verb, and the
         // SPA half answers 405 to anything but GET itself.
         .fallback(web_ui_handler)
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            guest_gate,
+        ))
         // CORS on every route, inside the host check, as Node mounts it.
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -2193,7 +2328,10 @@ async fn enforce_host_allowlist(
         host.as_deref(),
         &state.auth.access().hostnames,
         state.allow_pairing_hostname,
-    );
+    )
+    // A tunnel's name is not known beforehand. A rebound one gains nothing: being local admits
+    // nobody here, and every request brings its own credential.
+        || state.guest.is_some();
     // Native scripts own the service routes: a service host is proxied (or refused) here.
     if let Some(scripts) = scripts::service::global() {
         let class = scripts.classify(host.as_deref());
@@ -2287,7 +2425,9 @@ async fn ws_upgrade(
 
     // A Hub session this front dialled into itself (`hubexec::link`), with the grant its
     // one-time ticket stands for.
-    if let Some(ticket) = header(&headers, proxy::HUB_TICKET_HEADER) {
+    if let Some(ticket) =
+        header(&headers, proxy::HUB_TICKET_HEADER).filter(|_| state.guest.is_none())
+    {
         let Some(grant) = hubexec::link::redeem(ticket) else {
             return (StatusCode::FORBIDDEN, "Unknown ticket").into_response();
         };
@@ -2504,6 +2644,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, mut client: Clie
     let mut terminals = registry.map(|r| terminals::Attachments::new(r, local_tx));
     let mut session = session::SessionState::new(client.role);
     session.workerless = !state.expects_upstream;
+    if let Some(guest) = &state.guest {
+        session.restrict_to_guest(guest.grants.clone());
+    }
     let mut hub_grant = client.hub.take();
     let is_hub = hub_grant.is_some();
     if let Some(grant) = hub_grant.as_mut() {
@@ -2831,6 +2974,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, mut client: Clie
                     }
                     device_rpc::DeviceEvent::Role(id, role) if id == bound => {
                         session.set_role(role);
+                        let role = session.role().unwrap_or(role);
                         agent_conn.lock().unwrap().identity.owner = role == auth::Role::Owner;
                         // What it already had open follows too (`applyCredentialRole`).
                         if let Some(browser) = browser_conn.as_ref() {
@@ -3174,8 +3318,15 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, mut client: Clie
                             // Node answers the handshake on a connection it serves.
                             greeted = !role_known && envelope::peek(&text).is_some_and(|p| p.kind == "hello");
                         }
-                        // One admission check ahead of every native handler below.
-                        if let Some(raw) = envelope::peek(&text).filter(|p| p.kind == "session").and_then(|p| p.message) {
+                        // One admission check ahead of every native handler below. An envelope it cannot
+                        // read goes to none of them: some read the text more leniently.
+                        let Some(peeked) = envelope::peek(&text) else {
+                            if !refuse_frame(&text, &mut socket, &mut link, &session).await {
+                                break;
+                            }
+                            continue;
+                        };
+                        if let Some(raw) = peeked.message.filter(|_| peeked.kind == "session") {
                             if let session::Admission::Denied(reply) = session.admit(raw.get()) {
                                 if let Some(reply) = reply {
                                     if socket.send(Message::Text(reply.to_string())).await.is_err() {
@@ -3443,7 +3594,7 @@ fn caller_server_info(
     let security = (role == auth::Role::Owner && grant.is_none()).then(|| {
         hostsvc::security::posture(&state.auth.current(), &state.listen, state.home.as_deref())
     });
-    hostsvc::hello::server_info(&hostsvc::hello::Facts {
+    let mut info = hostsvc::hello::server_info(&hostsvc::hello::Facts {
         server_id: &state.server_id,
         hostname: &state.hostname,
         version: DAEMON_VERSION,
@@ -3464,8 +3615,18 @@ fn caller_server_info(
             &crate::voice::service::shared(),
         )),
         spoken_notifications: hostsvc::hello::spoken_notifications(),
-    })
-    .to_string()
+    });
+    if let Some(guest) = &state.guest {
+        let payload = &mut info["message"]["payload"];
+        payload["guest"] = guest.info();
+        if !payload["device"].is_null() {
+            payload["device"]["role"] = json!(role.as_legacy());
+        }
+        if let Some(features) = payload["features"].as_object_mut() {
+            guest_daemon::trim_features(features);
+        }
+    }
+    info.to_string()
 }
 
 /// Returns false when the connection should close.
@@ -3522,7 +3683,8 @@ fn take_better_name(
         .filter(|c| !c.is_control())
         .take(80)
         .collect();
-    if device_name::improves(&device.name, &offered)
+    if state.guest.is_none()
+        && device_name::improves(&device.name, &offered)
         && devices.rename(&device.id, &offered).is_some()
     {
         if let Some(store) = state
@@ -3700,6 +3862,35 @@ async fn handle_text(
                     });
                 }
             }
+            // Guest mode: a sign-in to a provider (`guest_daemon/provider_login.rs`).
+            if let Some(raw) = peeked
+                .message
+                .filter(|m| m.get().contains("guest.provider_login."))
+            {
+                let message: serde_json::Value =
+                    serde_json::from_str(raw.get()).unwrap_or_default();
+                let kind = message["type"].as_str().unwrap_or("");
+                if guest_daemon::provider_login::claims(kind) {
+                    let (Some(guest), Some((tx, hub, _))) = (app.guest.clone(), agents_native)
+                    else {
+                        let refused = standalone::unsupported(raw.get()).unwrap_or_default();
+                        return socket
+                            .send(Message::Text(refused.to_string()))
+                            .await
+                            .is_ok();
+                    };
+                    let (tx, hub) = (tx.clone(), hub.clone());
+                    tokio::spawn(async move {
+                        let reply = guest.provider_login(&message).await;
+                        if reply["payload"]["state"] == "done" {
+                            hub.republish_snapshots();
+                        }
+                        let frame = json!({ "type": "session", "message": reply });
+                        let _ = tx.send(NativeOut::Client(frame.to_string())).await;
+                    });
+                    return true;
+                }
+            }
             // No worker: daemon config get/set against config.json (daemon-config-store.ts).
             if let (Link::Absent, Some(raw)) = (&*upstream, peeked.message) {
                 if raw.get().contains("_daemon_config_request")
@@ -3782,7 +3973,7 @@ async fn handle_text(
                             caller: session.device_id.as_deref(),
                             role: role.unwrap_or(auth::Role::Viewer),
                         };
-                        if let Some(reply) = tokio::task::block_in_place(|| {
+                        if let Some(mut reply) = tokio::task::block_in_place(|| {
                             identity::rpc::handle(&ctx, &store, &message)
                                 .or_else(|| identity::profile_rpc::handle(&ctx, &store, &message))
                                 .or_else(|| identity::levels::handle(&ctx, &store, &message))
@@ -3791,6 +3982,9 @@ async fn handle_text(
                                 .or_else(|| identity::audit_rpc(&ctx, &store, &message))
                                 .or_else(|| identity::usage::handle(&ctx, &store, &message))
                         }) {
+                            if app.guest.is_some() {
+                                guest_daemon::own_device(&mut reply);
+                            }
                             let frame = json!({ "type": "session", "message": reply });
                             return socket.send(Message::Text(frame.to_string())).await.is_ok();
                         }
@@ -3812,6 +4006,43 @@ async fn handle_text(
                         {
                             let frame = json!({ "type": "session", "message": reply });
                             return socket.send(Message::Text(frame.to_string())).await.is_ok();
+                        }
+                    }
+                }
+                // Sandboxes (guests/). Copying a project takes a while, so the answer comes from a
+                // task when there is a queue for it.
+                if raw.get().contains("\"guests.") {
+                    if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
+                        let kind = message.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                        if guests::claims(kind) {
+                            let device = session.device_id.clone();
+                            let auth = app.auth.current();
+                            let owner = device_rpc::Ctx {
+                                devices: app.devices.as_deref(),
+                                home,
+                                auth: &auth,
+                                caller: device.as_deref(),
+                                role: role.unwrap_or(auth::Role::Viewer),
+                            }
+                            .caller_role()
+                                == "owner";
+                            let answer = async move {
+                                let reply =
+                                    guests::handle(&message, device.as_deref(), owner).await;
+                                json!({ "type": "session", "message": reply }).to_string()
+                            };
+                            let tx = files_native
+                                .map(|(tx, _)| tx)
+                                .or(agents_native.map(|(tx, ..)| tx))
+                                .or(live_native.map(|(tx, ..)| tx));
+                            if let Some(tx) = tx {
+                                let tx = tx.clone();
+                                tokio::spawn(async move {
+                                    let _ = tx.send(NativeOut::Client(answer.await)).await;
+                                });
+                                return true;
+                            }
+                            return socket.send(Message::Text(answer.await)).await.is_ok();
                         }
                     }
                 }
@@ -4760,6 +4991,8 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 
 #[cfg(test)]
 mod connection_tests;
+#[cfg(test)]
+mod guest_tests;
 
 #[cfg(test)]
 mod tests {
@@ -4865,6 +5098,7 @@ mod tests {
             push: None,
             devices: None,
             plugins: None,
+            guest: None,
         })
     }
 

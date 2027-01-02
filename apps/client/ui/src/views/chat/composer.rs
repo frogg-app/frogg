@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use frogg_client_core::{DaemonClient, FileUploadInput, SendMessageOptions};
+use futures::FutureExt as _;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{json, Value};
@@ -18,7 +19,7 @@ use super::{
     client_or_toast, composer_size, mentions, quote, session_menu, session_state, toast_err,
 };
 use crate::components::{Ico, Icon, ModelPicker, Select, SelectOption, ThinkingSwitch};
-use crate::native::PickedFile;
+use crate::native::picked::{check_limit, PickedFile};
 use crate::shell::toast::ToastKind;
 use crate::state::timeline::{sent, Row};
 use crate::state::Session;
@@ -195,15 +196,29 @@ pub fn format_bytes(n: u64) -> String {
 }
 
 /// Turns picked files into attachments: images inline, the rest uploaded to the host.
-fn attach(files: Vec<PickedFile>, atts: RwSignal<Vec<Att>>) {
+async fn attach(files: Vec<PickedFile>, atts: RwSignal<Vec<Att>>) {
     for f in files {
         // The same file picked, pasted or dropped twice rides along once.
         if atts.with_untracked(|a| is_dup(a, &f.name, f.size)) {
             continue;
         }
+        if let Err(e) = check_limit(&f.name, f.size) {
+            toast_err("File not attached", e);
+            continue;
+        }
         let id = next_att();
         if f.mime.starts_with("image/") && f.size <= INLINE_IMAGE_MAX {
-            let data = base64(&f.bytes);
+            let data = match f.bytes(INLINE_IMAGE_MAX).await {
+                Ok(bytes) => base64(&bytes),
+                Err(e) => {
+                    toast_err(&format!("Could not read {}", f.name), e);
+                    continue;
+                }
+            };
+            // Attached again while this one was being read.
+            if atts.with_untracked(|a| is_dup(a, &f.name, f.size)) {
+                continue;
+            }
             atts.update(|a| {
                 a.push(Att {
                     id,
@@ -230,16 +245,12 @@ fn attach(files: Vec<PickedFile>, atts: RwSignal<Vec<Att>>) {
             })
         });
         spawn_local(async move {
-            let bytes = f.bytes;
             // Removing the chip aborts the upload on the daemon (see `upload_file_stream_cancellable`).
             let gone = move || {
                 atts.try_with_untracked(|a| !a.iter().any(|x| x.id == id))
                     .unwrap_or(true)
             };
-            let read = |start: u64, end: u64| {
-                let end = (end as usize).min(bytes.len());
-                bytes[(start as usize).min(end)..end].to_vec()
-            };
+            let read = |start, end| f.read(start, end).boxed_local();
             let mime = if f.mime.is_empty() {
                 "application/octet-stream".to_owned()
             } else {
@@ -250,7 +261,7 @@ fn attach(files: Vec<PickedFile>, atts: RwSignal<Vec<Att>>) {
                     FileUploadInput {
                         file_name: f.name.clone(),
                         mime_type: mime,
-                        size: bytes.len() as u64,
+                        size: f.size,
                         modified_at: None,
                         chunk_size: None,
                         read: &read,
@@ -320,22 +331,13 @@ pub fn transfer_files(ev: &web_sys::Event, field: &str) -> Vec<web_sys::File> {
 pub async fn read_files(files: Vec<web_sys::File>) -> Vec<PickedFile> {
     let mut out = Vec::new();
     for file in files {
-        let Ok(buf) = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await else {
-            continue;
-        };
-        out.push(PickedFile {
-            name: file.name(),
-            mime: file.type_(),
-            size: file.size() as u64,
-            bytes: js_sys::Uint8Array::new(&buf).to_vec(),
-        });
-    }
-    for f in &mut out {
-        crate::native::sniff::fix_type(f);
+        let mut f = PickedFile::from_web(file);
+        crate::native::sniff::fix_type(&mut f).await;
         // A picture pasted with no file behind it gets a readable name.
         if f.mime.starts_with("image/") && crate::native::sniff::is_unnamed(&f.name) {
             f.name = crate::native::sniff::pasted_name(&f.mime);
         }
+        out.push(f);
     }
     out
 }
@@ -964,7 +966,7 @@ pub fn Composer(
         }
         spawn_local(async move {
             match crate::native::pick_files(true).await {
-                Ok(files) => attach(files, atts),
+                Ok(files) => attach(files, atts).await,
                 Err(e) => toast_err("Could not open files", e),
             }
         });
@@ -1075,14 +1077,14 @@ pub fn Composer(
             return;
         }
         ev.prevent_default();
-        spawn_local(async move { attach(read_files(files).await, atts) });
+        spawn_local(async move { attach(read_files(files).await, atts).await });
     };
     let on_drop = move |ev: leptos::ev::DragEvent| {
         ev.prevent_default();
         drag_depth.set(0);
         let files = transfer_files(ev.as_ref(), "dataTransfer");
         if !agentless && !files.is_empty() && online.get_untracked() {
-            spawn_local(async move { attach(read_files(files).await, atts) });
+            spawn_local(async move { attach(read_files(files).await, atts).await });
         }
     };
 
@@ -1386,13 +1388,15 @@ pub fn Composer(
                             </button>
                             <span class="cc-k" data-k="provider"><ProviderChip session=session rows=rows compact=compact /></span>
                             <AgentControls session=session />
-                            <span class="cc-k" data-k="account"><AccountChip session=session /></span>
+                            {(!crate::state::guest::on_untracked()).then(|| view! {
+                                <span class="cc-k" data-k="account"><AccountChip session=session /></span>
+                            })}
                             <super::usage_slot::UsageSlot session=session host=super::usage_slot::UsageHost::Composer />
                         }
                         .into_any()
                     }}
                     <span class="spacer"></span>
-                    {(!side).then(|| view! { <PluginComposerActions session=session /> })}
+                    {(!side && !crate::state::guest::on_untracked()).then(|| view! { <PluginComposerActions session=session /> })}
                     <super::dictation::Dictation text=text on_auto_send=Callback::new(move |()| submit(false)) />
                     <button
                         class="icon-btn composer-expand"
@@ -1676,7 +1680,11 @@ fn AgentControls(session: Memo<Option<Session>>) -> impl IntoView {
             .get()
             .or_else(|| model_def(&defs, None).and_then(|d| opt_str(d, "id")))
             .unwrap_or_default();
-        if !shown.is_empty() && !options.iter().any(|o| o.value == shown) {
+        // A sandbox lists only what it may use.
+        if !shown.is_empty()
+            && !crate::state::guest::on()
+            && !options.iter().any(|o| o.value == shown)
+        {
             options.insert(0, SelectOption::new(shown.clone(), shown.clone()));
         }
         let id = a.id.clone();

@@ -55,6 +55,7 @@
         <h1>Welcome back</h1>
         <p class="sub">Sign in to {{host}}.</p>
         <form id="form" method="post" action="/login" novalidate>
+          {{username}}
           <div>
             <label for="password">Password</label>
             <div class="field">
@@ -64,7 +65,7 @@
                 type="password"
                 autocomplete="current-password"
                 required
-                autofocus
+                {{autofocus}}
                 aria-describedby="error"
               />
               <button
@@ -90,6 +91,8 @@
     <script>
       (() => {
         const $ = (id) => document.getElementById(id);
+        // Only a guest's page asks for one.
+        const username = $("username");
         const password = $("password"),
           eye = $("eye"),
           go = $("go"),
@@ -130,6 +133,11 @@
         };
         $("form").onsubmit = async (event) => {
           event.preventDefault();
+          if (username && !username.value.trim()) {
+            fail("Enter the username.");
+            username.focus();
+            return;
+          }
           if (!password.value) {
             fail("Enter the password.");
             password.focus();
@@ -142,7 +150,11 @@
             const reply = await fetch("/login", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ password: password.value, deviceName: browser() }),
+              body: JSON.stringify(
+                username
+                  ? { username: username.value.trim(), password: password.value }
+                  : { password: password.value, deviceName: browser() },
+              ),
             });
             if (reply.status === 201) {
               // The app reads this once on load and connects with it (state/connection.rs).
@@ -151,10 +163,16 @@
               else location.reload();
               return;
             }
-            if (reply.status === 429) fail("Too many tries. Wait a few minutes, then try again.");
+            if (reply.status === 429)
+              fail(
+                `Too many tries. Wait ${username ? "a minute" : "a few minutes"}, then try again.`,
+              );
             else if (reply.status >= 500)
               fail("Something went wrong on the host. Try again in a moment.");
-            else fail("That password isn't right.");
+            else
+              fail(
+                username ? "That username or password isn't right." : "That password isn't right.",
+              );
           } catch {
             fail("Can't reach the host. Try again in a moment.");
           }

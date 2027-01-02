@@ -278,6 +278,37 @@ async fn list(deps: &Deps, refresh: bool) -> Vec<Value> {
     let mut entries: Vec<Value> =
         futures_util::future::join_all(workspaces.iter().map(|w| describe(w, refresh))).await;
     entries.sort_by_key(|e| std::cmp::Reverse(e["bytes"].as_u64().unwrap_or(0)));
+    // What clients sort by: where a session belongs, and when it was last used.
+    let names: HashMap<String, String> = deps
+        .registry
+        .projects()
+        .into_iter()
+        .map(|p| (p.project_id, p.custom_name.unwrap_or(p.display_name)))
+        .collect();
+    for entry in &mut entries {
+        if let Some(name) = entry["projectId"].as_str().and_then(|id| names.get(id)) {
+            entry["projectName"] = json!(name);
+        }
+    }
+    let home = deps.ctx.home.clone();
+    let ids: Vec<String> = workspaces.into_iter().map(|w| w.workspace_id).collect();
+    let last: HashMap<String, i64> = tokio::task::spawn_blocking(move || {
+        ids.into_iter()
+            .filter_map(|id| {
+                Some((
+                    id.clone(),
+                    super::archived_chats::last_activity(&home, &id)?,
+                ))
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default();
+    for entry in &mut entries {
+        if let Some(ms) = entry["workspaceId"].as_str().and_then(|id| last.get(id)) {
+            entry["lastActivityAt"] = json!(super::worktrees::iso_millis(*ms));
+        }
+    }
     entries
 }
 
@@ -538,6 +569,15 @@ mod tests {
             hub: None,
             conn: None,
         };
+        let chat = home.join("archives/w");
+        std::fs::create_dir_all(&chat).unwrap();
+        std::fs::write(
+            chat.join("transcript.json"),
+            json!({"sessions":[{"messages":[{"role":"user","text":"hi",
+                "timestamp":"2025-12-30T10:00:00Z"}]}]})
+            .to_string(),
+        )
+        .unwrap();
         // The list never waits on du (unmeasured sizes read as "full"), so measure first.
         measure_now(&wt_s).await;
         let msg = json!({"type":"workspace.archive.list.request","requestId":"r"});
@@ -546,6 +586,8 @@ mod tests {
         assert_eq!(entry["state"], "pruned");
         assert_eq!(entry["merged"], true); // feat is main's tip
         assert_eq!(entry["eligible"], true);
+        assert_eq!(entry["projectName"], "repo");
+        assert_eq!(entry["lastActivityAt"], "2025-12-30T10:00:00.000Z");
 
         let inspect_msg =
             json!({"type":"workspace.recovery.inspect.request","workspaceId":"w","requestId":"r"});

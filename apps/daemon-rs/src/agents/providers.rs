@@ -373,6 +373,49 @@ pub fn listing(home: &Path) -> Vec<Listed> {
     out
 }
 
+/// A provider a guest was granted (`guest_daemon/grants.rs`), before its launch settings.
+/// `config.json` has no part in it.
+pub fn granted_spec(
+    id: &str,
+    extends: &str,
+    label: Option<&str>,
+    command: Option<Vec<String>>,
+) -> Result<ProviderSpec, String> {
+    if !valid_id(id) || !IMPLEMENTATIONS.contains(&extends) || (is_builtin(id) && extends != id) {
+        return Err(format!("Unknown provider {id}"));
+    }
+    let command = command.filter(|c| !c.is_empty());
+    if extends == "acp" && command.is_none() {
+        return Err(format!("Provider {id} needs a command"));
+    }
+    Ok(ProviderSpec {
+        id: id.into(),
+        extends: extends.into(),
+        label: label.map(str::to_owned),
+        command,
+        ..Default::default()
+    })
+}
+
+pub fn granted_listing(spec: &ProviderSpec) -> Listed {
+    let meta = META.iter().find(|(m, _, _)| *m == spec.extends);
+    let (_, label, description) = meta.copied().unwrap_or(("", &spec.id, ""));
+    let label = if is_builtin(&spec.id) {
+        label
+    } else {
+        &spec.id
+    };
+    Listed {
+        id: spec.id.clone(),
+        extends: spec.extends.clone(),
+        label: spec.label.clone().unwrap_or_else(|| label.into()),
+        description: description.into(),
+        enabled: true,
+        default_mode: default_mode(&spec.extends, Some(&serde_json::json!({ "env": spec.env }))),
+        plugin: None,
+    }
+}
+
 fn valid_id(id: &str) -> bool {
     let mut chars = id.chars();
     chars.next().is_some_and(|c| c.is_ascii_lowercase())

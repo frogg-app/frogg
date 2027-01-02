@@ -7,8 +7,8 @@
 //!
 //! The shell checks on start and every [`CHECK_EVERY`]. In `auto` mode a found update downloads
 //! in the background (progress on the [`STATE_EVENT`] event) and waits as `ready` for a restart;
-//! in `download` mode (a Linux package install the updater can't replace) the UI offers the
-//! release page instead.
+//! in `download` mode (a Linux install the updater can't replace) the UI offers the release page
+//! instead. A deb install asks for the administrator password when it installs.
 
 use serde::Serialize;
 use std::sync::Mutex;
@@ -61,14 +61,24 @@ pub struct UpdateState {
     pub error: Option<String>,
 }
 
-/// Whether the updater can replace this install: everything but a Linux package (deb/rpm)
-/// install, which only an AppImage escapes.
+fn is_deb() -> bool {
+    use tauri::utils::{config::BundleType, platform::bundle_type};
+    cfg!(target_os = "linux") && bundle_type() == Some(BundleType::Deb)
+}
+
+/// Whether the updater can replace this install: on Linux only a deb or an AppImage.
 fn mode() -> &'static str {
-    if cfg!(target_os = "linux") && std::env::var_os("APPIMAGE").is_none() {
-        "download"
-    } else {
+    if !cfg!(target_os = "linux") || is_deb() || std::env::var_os("APPIMAGE").is_some() {
         "auto"
+    } else {
+        "download"
     }
+}
+
+/// Whether a deb install can use the package the feed gave it. A feed without a deb entry
+/// falls back to the AppImage, which dpkg can't install.
+fn is_deb_package(url: &str) -> bool {
+    url.ends_with(".deb")
 }
 
 fn base_state<R: Runtime>(app: &AppHandle<R>) -> UpdateState {
@@ -263,6 +273,9 @@ async fn check_inner<R: Runtime>(app: &AppHandle<R>) -> (UpdateState, Option<Upd
     match updater.check().await {
         Ok(Some(update)) => {
             state.status = "available";
+            if is_deb() && !is_deb_package(update.download_url.path()) {
+                state.mode = "download";
+            }
             state.latest_version = Some(update.version.clone());
             state.notes = update.body.clone();
             (state, Some(update))
@@ -372,7 +385,20 @@ pub async fn install<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
         .unwrap()
         .clone()
         .ok_or("the update didn't download")?;
-    update.install(bytes).map_err(|e| e.to_string())?;
+    {
+        let u = app.state::<Updates>();
+        let mut busy = u.busy.lock().unwrap();
+        if *busy {
+            return Ok(());
+        }
+        *busy = true;
+    }
+    // Blocks for as long as a deb install's password prompt is open.
+    let result = tauri::async_runtime::spawn_blocking(move || update.install(bytes)).await;
+    *app.state::<Updates>().busy.lock().unwrap() = false;
+    result
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
     app.restart();
 }
 
@@ -405,6 +431,12 @@ mod tests {
         assert_eq!(select(&releases, &pre).unwrap().tag, "v1.6.14-next.4");
         let stable = semver::Version::parse("1.6.12").unwrap();
         assert_eq!(select(&releases, &stable).unwrap().tag, "v1.6.13");
+    }
+
+    #[test]
+    fn a_deb_install_takes_only_a_deb() {
+        assert!(is_deb_package("/r/v1/Frogg-Next-1-linux-x86_64.deb"));
+        assert!(!is_deb_package("/r/v1/Frogg-Next-1-linux-x64.AppImage"));
     }
 
     #[test]

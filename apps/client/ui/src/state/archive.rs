@@ -6,6 +6,7 @@
 //! their last list with its age, read only.
 
 use std::cell::{Cell, RefCell};
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -40,9 +41,97 @@ pub struct Entry {
     pub has_snapshot: bool,
     pub merged: bool,
     pub eligible: bool,
+    /// Missing from daemons before 1.8.0-next.63, as is `last_activity_at`.
+    #[serde(default)]
+    pub project_name: Option<String>,
+    /// When the newest message of its chats was written, if any was saved.
+    #[serde(default)]
+    pub last_activity_at: Option<String>,
+}
+
+/// The list's orders. The daemon sends the whole archive, so each covers every session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Sort {
+    /// Used last first. Not when it was archived: a clean-up archives many at once.
+    #[default]
+    Recent,
+    Archived,
+    Oldest,
+    Name,
+    Project,
+    Size,
+}
+
+impl Sort {
+    pub const ALL: [Sort; 6] = [
+        Sort::Recent,
+        Sort::Archived,
+        Sort::Oldest,
+        Sort::Name,
+        Sort::Project,
+        Sort::Size,
+    ];
+    /// The `archiveSort` pref's value.
+    pub fn id(self) -> &'static str {
+        match self {
+            Sort::Recent => "recent",
+            Sort::Archived => "archived",
+            Sort::Oldest => "oldest",
+            Sort::Name => "name",
+            Sort::Project => "project",
+            Sort::Size => "size",
+        }
+    }
+    pub fn from_id(id: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|s| s.id() == id)
+            .unwrap_or_default()
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Sort::Recent => "Last active",
+            Sort::Archived => "Recently archived",
+            Sort::Oldest => "Oldest first",
+            Sort::Name => "Name",
+            Sort::Project => "Project",
+            Sort::Size => "Largest",
+        }
+    }
+    /// The time a row shows, and by which the time orders sort.
+    pub fn time(self, e: &Entry) -> &str {
+        match self {
+            Sort::Archived => &e.archived_at,
+            _ => e.used_at(),
+        }
+    }
+    /// Ties go to the one used last, then to a fixed order, so rows never trade places.
+    pub fn cmp(self, a: &Entry, b: &Entry) -> Ordering {
+        let lower = |s: &str| s.trim().to_lowercase();
+        let first = match self {
+            Sort::Recent => Ordering::Equal,
+            Sort::Archived => b.archived_at.cmp(&a.archived_at),
+            Sort::Oldest => a.used_at().cmp(b.used_at()),
+            Sort::Name => lower(&a.title).cmp(&lower(&b.title)),
+            Sort::Project => lower(a.project()).cmp(&lower(b.project())),
+            Sort::Size => b.bytes.unwrap_or(0.0).total_cmp(&a.bytes.unwrap_or(0.0)),
+        };
+        first
+            .then_with(|| b.used_at().cmp(a.used_at()))
+            .then_with(|| a.workspace_id.cmp(&b.workspace_id))
+    }
 }
 
 impl Entry {
+    /// When its chats were last used; when it was archived if the daemon cannot say.
+    pub fn used_at(&self) -> &str {
+        self.last_activity_at
+            .as_deref()
+            .unwrap_or(&self.archived_at)
+    }
+    pub fn project(&self) -> &str {
+        self.project_name.as_deref().unwrap_or("Other projects")
+    }
     pub fn guarded(&self) -> bool {
         self.pinned || self.unpushed_commits > 0 || self.has_snapshot
     }
@@ -206,6 +295,10 @@ impl Archive {
                             .get("entries")
                             .and_then(|e| serde_json::from_value(e.clone()).ok())
                             .unwrap_or_default();
+                        for e in a.entries.iter_mut().filter(|e| e.project_name.is_none()) {
+                            e.project_name = super::projects::project(&e.project_id)
+                                .map(|project| project.name());
+                        }
                         a.as_of = Some(now());
                         a.error = None;
                         a.unsupported = false;
@@ -395,44 +488,49 @@ impl Archive {
 
     /// Restores one session: recreate a shelved checkout, re-apply the snapshot, run setup.
     pub fn restore(&self, host: &str, entry: &Entry) {
-        let Some(c) = get().conn.client_of(host) else {
+        if get().conn.client_of(host).is_none() {
             return;
-        };
-        let this = *self;
-        let host = host.to_owned();
-        let id = entry.workspace_id.clone();
-        let title = entry.title.clone();
+        }
+        let (this, host, entry) = (*self, host.to_owned(), entry.clone());
+        spawn_local(async move {
+            if this.restore_now(&host, &entry, None).await.is_ok() {
+                get().toasts.push(
+                    Toast::new(ToastKind::Ok, format!("Restored {}", entry.title))
+                        .detail("Installing dependencies"),
+                );
+            }
+        });
+    }
+
+    /// Restores one session and returns its chat to open, `agent` if that is known. Its row
+    /// shows the progress, and keeps the error when it fails.
+    pub async fn restore_now(
+        &self,
+        host: &str,
+        entry: &Entry,
+        agent: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let id = &entry.workspace_id;
         let step = if entry.state == "shelved" {
             "Recreating checkout…"
         } else {
             "Opening…"
         };
-        self.set_op(
-            &host,
-            std::slice::from_ref(&id),
-            Some(RowOp::Restoring(step)),
-        );
-        spawn_local(async move {
-            match c.restore_workspace(&id).await {
-                Ok(()) => {
-                    this.set_op(&host, std::slice::from_ref(&id), None);
-                    this.by_host.update(|m| {
-                        if let Some(a) = m.get_mut(&host) {
-                            a.entries.retain(|e| e.workspace_id != id);
-                        }
-                    });
-                    get().toasts.push(
-                        Toast::new(ToastKind::Ok, format!("Restored {title}"))
-                            .detail("Installing dependencies"),
-                    );
-                }
-                Err(e) => this.set_op(
-                    &host,
-                    std::slice::from_ref(&id),
-                    Some(RowOp::Failed(e.to_string())),
-                ),
+        let ids = std::slice::from_ref(id);
+        self.set_op(host, ids, Some(RowOp::Restoring(step)));
+        let restored = super::projects::restore_workspace_chat(host, id, agent).await;
+        match &restored {
+            Ok(_) => {
+                self.set_op(host, ids, None);
+                self.by_host.update(|m| {
+                    if let Some(a) = m.get_mut(host) {
+                        a.entries.retain(|e| e.workspace_id != *id);
+                    }
+                });
             }
-        });
+            Err(e) => self.set_op(host, ids, Some(RowOp::Failed(e.clone()))),
+        }
+        restored
     }
 
     /// Reclaimable bytes across every host (cached values for offline ones).
@@ -487,6 +585,9 @@ impl Archive {
             has_snapshot: false,
             merged: false,
             eligible: false,
+            project_name: Some(if id == "a5" { "website" } else { "frogg" }.into()),
+            // Used a while before it was archived.
+            last_activity_at: Some(iso(days + if id == "a1" { 9.0 } else { 0.2 })),
         };
         let mut rows = vec![
             mk(
@@ -565,5 +666,67 @@ impl Archive {
                 );
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(id: &str, title: &str, project: &str, used: Option<&str>, archived: &str) -> Entry {
+        let mut e: Entry = serde_json::from_value(serde_json::json!({
+            "workspaceId": id, "projectId": "p", "title": title, "branch": null, "cwd": "/x",
+            "archivedAt": archived, "state": "full", "bytes": null, "buildBytes": null,
+            "pinned": false, "unpushedCommits": 0, "hasSnapshot": false, "merged": false,
+            "eligible": false,
+        }))
+        .expect("an entry from a daemon without the newer fields");
+        e.project_name = Some(project.into());
+        e.last_activity_at = used.map(Into::into);
+        e
+    }
+
+    fn order(sort: Sort) -> String {
+        let mut old = entry("a", "beta", "web", Some("2026-01-01T"), "2026-01-20T");
+        old.bytes = Some(9.0);
+        let mut big = entry("b", "Alpha", "Api", Some("2026-01-09T"), "2026-01-10T");
+        big.bytes = Some(90.0);
+        let unknown = entry("c", "gamma", "web", None, "2026-01-05T");
+        let twin = entry("d", "gamma", "web", None, "2026-01-05T");
+        let mut all = [twin, unknown, old, big];
+        all.sort_by(|a, b| sort.cmp(a, b));
+        all.iter().map(|e| e.workspace_id.as_str()).collect()
+    }
+
+    #[test]
+    fn each_order_sorts_the_whole_list_and_ties_stay_put() {
+        assert_eq!(
+            order(Sort::Recent),
+            "bcda",
+            "used last, or archived if unknown"
+        );
+        assert_eq!(order(Sort::Archived), "abcd");
+        assert_eq!(order(Sort::Oldest), "acdb");
+        assert_eq!(order(Sort::Name), "bacd");
+        assert_eq!(order(Sort::Project), "bcda");
+        assert_eq!(order(Sort::Size), "bacd");
+    }
+
+    #[test]
+    fn the_default_is_recent_and_ids_round_trip() {
+        let saved = crate::state::prefs::defaults()["archiveSort"].clone();
+        assert_eq!(Sort::from_id(saved.as_str().unwrap()), Sort::Recent);
+        assert_eq!(Sort::from_id("gone"), Sort::Recent);
+        for s in Sort::ALL {
+            assert_eq!(Sort::from_id(s.id()), s);
+        }
+    }
+
+    #[test]
+    fn a_row_shows_the_time_it_is_sorted_by() {
+        let e = entry("a", "t", "p", Some("used"), "archived");
+        assert_eq!(Sort::Archived.time(&e), "archived");
+        assert_eq!(Sort::Recent.time(&e), "used");
+        assert_eq!(Sort::Recent.time(&entry("a", "t", "p", None, "at")), "at");
     }
 }

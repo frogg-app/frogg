@@ -34,6 +34,7 @@ mod coalesce;
 pub mod codex;
 mod diagnostics;
 mod features;
+mod guest;
 pub mod idle;
 mod item_limit;
 mod legacy;
@@ -632,6 +633,8 @@ pub struct Hub {
     /// Who sent each prompt, for a timeline read back from provider history.
     sent: sent_log::SentLog,
     snapshots: snapshots::Snapshots,
+    /// Guest mode: what may run here (`guest_daemon/`).
+    guest: Option<Arc<crate::guest_daemon::Grants>>,
 }
 
 fn now() -> String {
@@ -751,8 +754,24 @@ impl Hub {
         Self::load_with(home, Vec::new())
     }
 
+    /// [`Self::load`] for a guest daemon: only what `grants` allows is offered and run.
+    pub fn load_for_guest(
+        home: &std::path::Path,
+        grants: Arc<crate::guest_daemon::Grants>,
+    ) -> Arc<Self> {
+        Self::load_granted(home, Vec::new(), Some(grants))
+    }
+
     /// [`Self::load`] with extra providers (tests).
     pub(crate) fn load_with(home: &std::path::Path, extra: Vec<Arc<dyn Provider>>) -> Arc<Self> {
+        Self::load_granted(home, extra, None)
+    }
+
+    pub(crate) fn load_granted(
+        home: &std::path::Path,
+        extra: Vec<Arc<dyn Provider>>,
+        guest: Option<Arc<crate::guest_daemon::Grants>>,
+    ) -> Arc<Self> {
         let layout = store::Layout::new(home);
         let index = store::agents::AgentIndex::scan(&layout.agents_dir());
         let mut agents = BTreeMap::new();
@@ -781,7 +800,8 @@ impl Hub {
             specs: Vec::new(),
             fixed,
         };
-        let providers = none.rebuilt(providers::specs(home));
+        let own = guest.as_ref().map(|g| g.specs().to_vec());
+        let providers = none.rebuilt(own.unwrap_or_else(|| providers::specs(home)));
         tracing::info!(agents = agents.len(), "native agent manager loaded");
         let (events, _) = broadcast::channel(EVENT_BACKLOG);
         let (background, background_rx) = mpsc::unbounded_channel();
@@ -812,6 +832,7 @@ impl Hub {
             text: Arc::new(text_index::TextIndex::new(home)),
             sent: sent_log::SentLog::new(home),
             snapshots: Default::default(),
+            guest,
         });
         // Synchronous tests load a hub without a runtime; they run no turns.
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
@@ -1084,6 +1105,9 @@ impl Hub {
         account: Option<Option<String>>,
         model: Option<&str>,
     ) -> Result<Option<Vec<String>>, String> {
+        if let Some(guest) = &self.guest {
+            return guest.check_model(provider, model).map(|_| None);
+        }
         let user_home = PathBuf::from(user_home());
         let Some(allowed) =
             provider_rpc::account_allowed_models(&self.home, &user_home, provider, account)
@@ -1106,6 +1130,9 @@ impl Hub {
 
     /// [`Self::check_account_model`] for a stored `config`.
     fn check_config_model(&self, provider: &str, config: &Value) -> Result<(), String> {
+        if let Some(guest) = &self.guest {
+            return guest.check_config(provider, config);
+        }
         let account = config
             .get("providerAccountId")
             .map(|v| v.as_str().map(str::to_owned));
@@ -1128,6 +1155,9 @@ impl Hub {
     /// The same for a turn about to start, also for the model the provider picks when the chat
     /// names none.
     async fn check_launch_model(&self, provider: &str, input: &TurnInput) -> Result<(), String> {
+        if let Some(guest) = &self.guest {
+            return guest::check_launch(guest, provider, input);
+        }
         let account = input.provider_account_id.clone();
         let model = input.model.as_deref();
         let Some(allowed) = self.check_account_model(provider, account, model)? else {
@@ -1331,15 +1361,22 @@ impl Hub {
     fn effective_models(&self, provider: &str, discovered: Value) -> Vec<Value> {
         let registry = self.providers.read().unwrap();
         let spec = registry.specs.iter().find(|s| s.id == provider);
-        providers::effective_models(spec, discovered)
+        let models = providers::effective_models(spec, discovered);
+        match &self.guest {
+            Some(guest) => guest.offered(provider, models),
+            None => models,
+        }
     }
 
     /// Brings the providers in line with config.json (`stageMutableProviderConfig`). An agent
     /// with a live session keeps the provider that holds it until the session closes; true
     /// when anything changed.
     pub fn sync_providers(&self) -> bool {
-        let mut specs = providers::specs(&self.home);
-        {
+        let mut specs = match &self.guest {
+            Some(guest) => guest.specs().to_vec(),
+            None => providers::specs(&self.home),
+        };
+        if self.guest.is_none() {
             let plugins = self.plugin_providers.read().unwrap();
             specs.retain(|s| !plugins.contains_key(&s.id));
             specs.extend(plugins.values().map(|p| p.spec.clone()));
@@ -1386,6 +1423,13 @@ impl Hub {
 
     /// Every provider this host lists: the configured ones, then those plugins registered.
     fn provider_listing(&self) -> Vec<providers::Listed> {
+        if let Some(guest) = &self.guest {
+            return guest
+                .specs()
+                .iter()
+                .map(providers::granted_listing)
+                .collect();
+        }
         let plugins = self.plugin_providers.read().unwrap();
         let mut out = providers::listing(&self.home);
         out.retain(|l| !plugins.contains_key(&l.id));
@@ -2319,6 +2363,8 @@ impl Hub {
     /// setting rejects the request and the stored settings go back.
     fn change_config(self: &Arc<Self>, message: &Value, conn: &ConnRef) -> Dispatch {
         let key = message.get("agentId").and_then(Value::as_str).unwrap_or("");
+        let settled = self.settle_guest_change(message, key);
+        let message = settled.as_ref().unwrap_or(message);
         if let Some(refused) = self.refuse_chat_mode(message, key) {
             return Dispatch::Now(vec![session_frame(refused)]);
         }
@@ -2632,6 +2678,9 @@ impl Hub {
                 let result = self.mutate(&agent_key, |agent| {
                     if field == "model" {
                         self.check_new_model(agent, &value)?;
+                    }
+                    if field == "thinkingOptionId" {
+                        self.check_guest_effort(agent, &value)?;
                     }
                     if field == "modeId" {
                         agent.note_mode_before_plan(&value);
@@ -3035,6 +3084,9 @@ impl Hub {
             self.default_mode(provider_id, &mut stored_config);
         }
         self.pin_account(provider_id, &mut stored_config);
+        if let Some(guest) = &self.guest {
+            guest.settle(provider_id, &mut stored_config);
+        }
         let stored_config = Value::Object(stored_config);
         if let Err(error) = self.check_config_model(provider_id, &stored_config) {
             return failed(error);
@@ -3433,6 +3485,9 @@ impl Hub {
         let result = self.mutate(key, |agent| {
             if let Some(model) = config.get("modelId") {
                 self.check_new_model(agent, model)?;
+            }
+            if let Some(effort) = config.get("thinkingOptionId") {
+                self.check_guest_effort(agent, effort)?;
             }
             if let Some(mode) = config.get("modeId") {
                 agent.note_mode_before_plan(mode);
@@ -3856,9 +3911,10 @@ impl Hub {
                 .is_none_or(Value::is_null);
         // The first prompt after a clean cut carries the summary to the provider.
         let summary = pending_clean_cut_summary(&agent.timeline.rows)
+            .filter(|_| cut_is_unsent(&agent.record))
             .or_else(|| unsent_cut_summary(&agent.record, &agent.timeline.rows));
-        let kept = agent.shell.summary.take();
-        let summary = summary.or(kept);
+        let held = agent.record.remove(HELD_SUMMARY);
+        let mut summary = summary.or_else(|| held?.as_str().map(str::to_owned));
         let at = now();
         // The first real prompt still titles the session and takes a cut's summary along.
         if shell.is_none() {
@@ -3866,6 +3922,13 @@ impl Hub {
             // `/clear` empties the provider's context too (`resetUsageOnClear`).
             if text.trim() == "/clear" {
                 reset_usage(&mut agent.record);
+                summary = None;
+            }
+        }
+        // A slash command must stay first in its prompt, so the summary waits for the one after.
+        if beside || is_slash_command(&text) {
+            if let Some(summary) = summary.take() {
+                agent.record.insert(HELD_SUMMARY.into(), json!(summary));
             }
         }
         agent.record.insert("lastActivityAt".into(), json!(at));
@@ -3922,7 +3985,6 @@ impl Hub {
         let event = self.append_row(agent, &id, item, row_turn);
         self.emit(&id, EventKind::Stream, event);
         if beside {
-            agent.shell.summary = summary;
             let cwd = agent.str("cwd").unwrap_or("").to_string();
             self.persist(agent);
             self.publish(&mut state, &id);
@@ -4263,8 +4325,9 @@ impl Hub {
         input: &mut TurnInput,
         start: &mut Option<(mpsc::Sender<ProviderEvent>, watch::Receiver<bool>)>,
     ) -> Option<tokio::task::JoinHandle<()>> {
-        let state = self.state.lock().unwrap();
-        if let Some(agent) = state.agents.get(id) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(agent) = state.agents.get_mut(id) {
+            self.settle_guest_agent(agent);
             let stored = agent.record.get("config");
             let keep = |input: &mut TurnInput, key: &str| {
                 let value = stored.and_then(|c| c.get(key)).cloned();
@@ -4329,6 +4392,7 @@ impl Hub {
             let Some(event) = received else { break };
             match event {
                 ProviderEvent::Stream(event) => {
+                    let event = self.explain_guest_failure(id, event);
                     if provider::is_terminal(&event) {
                         terminal = Some(event.clone());
                     }
@@ -4523,8 +4587,20 @@ impl Hub {
     }
 
     /// `appendSystemErrorTimelineMessage`: a failure stays readable in the chat, also once a
-    /// queued prompt has replaced the status.
+    /// queued prompt has replaced the status. Once: some CLIs answer with the error itself first.
     fn append_error(&self, agent: &mut Agent, id: &str, turn_id: &str, event: &Value) {
+        let error = event
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let last = agent.timeline.rows.last().map(|r| &r.item);
+        let said = last
+            .filter(|item| item["type"] == "assistant_message")
+            .and_then(|item| item["text"].as_str());
+        if !error.is_empty() && said.is_some_and(|text| text.trim() == error) {
+            return;
+        }
         let text = format!("[System Error] {}", failure_text(event));
         let item = json!({ "type": "assistant_message", "text": text });
         if agent.timeline.rows.last().map(|r| &r.item) == Some(&item) {
@@ -6318,6 +6394,8 @@ impl Hub {
                     } else {
                         None
                     };
+                    let (candidate_model, thinking) =
+                        self.guest_one_shot(&candidate, candidate_model, thinking);
                     match one_shot_billed(
                         &self.home,
                         provider,
@@ -7836,7 +7914,18 @@ fn unsent_cut_summary(record: &Map<String, Value>, rows: &[timeline::Row]) -> Op
 fn cut_is_unsent(record: &Map<String, Value>) -> bool {
     let at = last_cut(record).and_then(|c| c.get("at")?.as_str());
     let prompted = record.get("lastUserMessageAt").and_then(Value::as_str);
-    at.is_some_and(|at| prompted.is_none_or(|prompted| prompted < at))
+    at.is_some_and(|at| prompted.is_none_or(|prompted| prompted <= at))
+}
+
+/// The record's field for a clean cut's summary that still waits for a prompt that can carry it.
+const HELD_SUMMARY: &str = "heldCutSummary";
+
+/// True for `/name …`, but not for a message that starts with a path (`/etc/hosts is wrong`).
+/// A skill of a subfolder has both a slash and a colon (`/apps/web:deploy`).
+fn is_slash_command(prompt: &str) -> bool {
+    let name = prompt.trim_start().strip_prefix('/');
+    name.and_then(|n| n.split(char::is_whitespace).next())
+        .is_some_and(|n| !n.is_empty() && (!n.contains('/') || n.contains(':')))
 }
 
 fn prepend_clean_cut_summary(prompt: &str, summary: &str) -> String {

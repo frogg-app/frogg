@@ -693,7 +693,8 @@ pub fn host_toasts(app: crate::state::AppState) {
         let same = prev
             .as_ref()
             .is_some_and(|(h, o)| *h == host && *o == online);
-        if same {
+        // A sandbox's page has its own word for it (`state::guest_gone`).
+        if same || crate::state::guest::on() {
             return (host, online);
         }
         if prev.as_ref().is_some_and(|(h, _)| *h != host) {

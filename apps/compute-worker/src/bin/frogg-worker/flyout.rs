@@ -171,9 +171,3 @@ impl Flyout {
 pub fn context() -> WebContext {
     WebContext::new(Some(config::dir().join("webview")))
 }
-
-/// `set:inUseCpuPercent:50`, from the settings page.
-pub fn setting(message: &str) -> Option<(&str, u32)> {
-    let (key, n) = message.strip_prefix("set:")?.split_once(':')?;
-    Some((key, n.parse().ok()?))
-}

@@ -17,11 +17,18 @@ pub struct WorkerInstall {
     pub percent: f64,
     /// "link" | "missing" | "download" | "untrusted" | "running" | "failed"
     pub code: Option<String>,
+    /// More about the failure. When done, the code to approve, if the worker has no window here.
     pub detail: Option<String>,
     pub version: String,
-    /// This app installed a worker here before, and that one is older than `version`.
+    /// The latest version is known, so a worker that isn't `outdated` is up to date.
+    pub checked: bool,
+    /// There is a worker on this PC to start; one runs; its version; `version` is newer.
     pub installed: bool,
+    pub running: bool,
+    pub have: Option<String>,
     pub outdated: bool,
+    /// The key of the host it is paired with, the last part of that host's pairing link.
+    pub paired: Option<String>,
 }
 
 impl WorkerInstall {
@@ -46,7 +53,7 @@ thread_local! {
 
 /// The shell's install state, live, or None where the app can't install the worker.
 pub fn worker() -> Option<Worker> {
-    if platform() != Platform::Windows {
+    if !matches!(platform(), Platform::Windows | Platform::Linux) {
         return None;
     }
     if let Some(w) = WORKER.get() {
@@ -65,18 +72,22 @@ pub fn worker() -> Option<Worker> {
             w.state.set(s);
         }
     });
-    spawn_local(async move {
-        if let Ok(s) = invoke::<WorkerInstall>("worker_install_state", ()).await {
-            // An event may have landed first; keep the newer one.
-            if w.state.with_untracked(|now| now.status.is_empty()) {
-                w.state.set(s);
-            }
-        }
-    });
     Some(w)
 }
 
 impl Worker {
+    /// Asks the shell again: the worker updates, pairs and quits without this app.
+    pub fn refresh(self) {
+        spawn_local(async move {
+            if let Ok(s) = invoke::<WorkerInstall>("worker_install_state", ()).await {
+                // An install may have begun meanwhile; its events are newer.
+                if !self.state.with_untracked(WorkerInstall::busy) {
+                    self.state.set(s);
+                }
+            }
+        });
+    }
+
     /// Installs, starts and pairs the worker, once the person agrees in the shell's own dialog.
     pub fn install(self, link: String) {
         self.link.set(Some(link.clone()));

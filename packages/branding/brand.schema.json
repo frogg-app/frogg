@@ -305,8 +305,14 @@
             {
               "type": "object",
               "properties": {
-                "type": { "const": "discord" },
-                "url": { "type": "string", "format": "uri" }
+                "type": {
+                  "type": "string",
+                  "const": "discord"
+                },
+                "url": {
+                  "type": "string",
+                  "format": "uri"
+                }
               },
               "required": ["type"],
               "additionalProperties": false
@@ -314,10 +320,25 @@
             {
               "type": "object",
               "properties": {
-                "type": { "const": "gitlab" },
-                "baseUrl": { "type": "string", "format": "uri" },
-                "project": { "type": "string", "minLength": 1 },
-                "labels": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+                "type": {
+                  "type": "string",
+                  "const": "gitlab"
+                },
+                "baseUrl": {
+                  "type": "string",
+                  "format": "uri"
+                },
+                "project": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "labels": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
               },
               "required": ["type", "baseUrl", "project"],
               "additionalProperties": false
@@ -325,8 +346,14 @@
             {
               "type": "object",
               "properties": {
-                "type": { "const": "webhook" },
-                "url": { "type": "string", "format": "uri" }
+                "type": {
+                  "type": "string",
+                  "const": "webhook"
+                },
+                "url": {
+                  "type": "string",
+                  "format": "uri"
+                }
               },
               "required": ["type", "url"],
               "additionalProperties": false
@@ -490,6 +517,15 @@
       "additionalProperties": false
     },
     "mobile": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "guestAccess": {
       "type": "object",
       "properties": {
         "enabled": {

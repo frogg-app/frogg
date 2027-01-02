@@ -21,6 +21,8 @@ pub const FEATURE_LIST_DIR: &str = "storageListDir";
 pub const PROGRESS: &str = "daemon.storage.scan_progress";
 const SCAN_TIMEOUT_MS: u64 = 15 * 60_000;
 pub const CLEAN_TIMEOUT_MS: u64 = 10 * 60_000;
+/// Opening the tool scans again once the last scan is older than this.
+const FRESH_MS: f64 = 60.0 * 60_000.0;
 
 // ---- wire types ---------------------------------------------------------------------------------
 
@@ -138,6 +140,19 @@ pub struct Worktree {
     pub created_by: Option<CreatedBy>,
     pub cleanable: bool,
     pub clean_blocked_reason: Option<String>,
+    /// Kept only because it isn't merged; its branch keeps the commits. Older daemons never say so.
+    pub branch_kept: bool,
+}
+
+impl Worktree {
+    pub fn target(&self) -> Target {
+        Target {
+            kind: "worktree".into(),
+            path: self.path.clone(),
+            allow_unmerged: self.branch_kept,
+            ..Target::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
@@ -149,6 +164,19 @@ pub struct BuildCache {
     pub worktree_path: Option<String>,
     pub project_root: Option<String>,
     pub in_use: bool,
+    /// In use only because it is open in Frogg; nothing runs there. Older daemons never say so.
+    pub idle: bool,
+}
+
+impl BuildCache {
+    pub fn target(&self) -> Target {
+        Target {
+            kind: "build_cache".into(),
+            path: self.path.clone(),
+            allow_open: self.in_use && self.idle,
+            ..Target::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
@@ -172,10 +200,17 @@ pub struct Docker {
     pub containers_bytes: f64,
     pub volumes_bytes: f64,
     pub build_cache_bytes: f64,
+    pub build_cache_prunable_bytes: Option<f64>,
     pub reclaimable_bytes: f64,
 }
 
 impl Docker {
+    /// What pruning the build cache frees.
+    pub fn prunable(&self) -> f64 {
+        self.build_cache_prunable_bytes
+            .unwrap_or(self.build_cache_bytes)
+    }
+
     pub fn total(&self) -> f64 {
         self.images_bytes + self.containers_bytes + self.volumes_bytes + self.build_cache_bytes
     }
@@ -196,13 +231,33 @@ pub struct Report {
     pub sessions: Vec<SessionUse>,
     pub docker: Option<Docker>,
     pub frogg_home_bytes: f64,
+    /// Frogg's own areas by category.
+    pub owned: Vec<OwnedArea>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OwnedArea {
+    pub id: String,
+    pub path: Option<String>,
+    pub exists: bool,
+    pub bytes: f64,
+    pub cleanable: bool,
+    pub reclaimable_bytes: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Target {
-    /// worktree | build_cache | docker_build_cache
+    /// worktree | build_cache | docker_build_cache | path
     pub kind: String,
     pub path: String,
+    /// A build folder whose worktree is open, as long as nothing runs there.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub allow_open: bool,
+    /// A worktree whose branch isn't merged.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub allow_unmerged: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
@@ -213,14 +268,18 @@ pub struct PreviewItem {
     pub bytes: f64,
     pub safe: bool,
     pub reason: Option<String>,
+    /// What was asked for, if anything was.
+    #[serde(skip)]
+    pub asked: Option<Target>,
 }
 
 impl PreviewItem {
     pub fn target(&self) -> Target {
-        Target {
+        self.asked.clone().unwrap_or_else(|| Target {
             kind: self.kind.clone(),
             path: self.path.clone(),
-        }
+            ..Target::default()
+        })
     }
 }
 
@@ -340,25 +399,8 @@ pub struct Cards {
     pub outside: f64,
 }
 
-pub fn cards(r: &Report) -> Cards {
+pub fn cards(r: &Report, now: f64) -> Cards {
     let cat = report_categories(r);
-    let managed = cat["worktrees"] + cat["sessions"] + cat["frogg_home"];
-    let cleanable: Vec<&Worktree> = r.worktrees.iter().filter(|w| w.cleanable).collect();
-    let mut reclaimable: f64 = cleanable.iter().map(|w| w.bytes).sum();
-    // Caches inside a worktree that goes anyway are already counted.
-    reclaimable += r
-        .build_caches
-        .iter()
-        .filter(|c| !c.in_use)
-        .filter(|c| {
-            !cleanable
-                .iter()
-                .any(|w| c.worktree_path.as_deref() == Some(w.path.as_str()))
-        })
-        .map(|c| c.bytes)
-        .sum::<f64>();
-    let docker = r.docker.as_ref();
-    reclaimable += docker.map(|d| d.build_cache_bytes).unwrap_or(0.0);
     let known = cat["projects"]
         + cat["worktrees"]
         + cat["agent_worktrees"]
@@ -366,11 +408,10 @@ pub fn cards(r: &Report) -> Cards {
         + cat["docker"]
         + cat["frogg_home"];
     let used = r.disk.as_ref().map(|d| d.used_bytes).unwrap_or(known);
-    let outside = docker.map(|d| d.total()).unwrap_or(0.0) + (used - known).max(0.0);
     Cards {
-        managed,
-        reclaimable,
-        outside,
+        managed: cat["worktrees"] + cat["sessions"] + cat["frogg_home"],
+        reclaimable: super::disk_clean::reclaimable(r, now),
+        outside: r.docker.as_ref().map(Docker::total).unwrap_or(0.0) + (used - known).max(0.0),
     }
 }
 
@@ -867,6 +908,37 @@ pub fn short(b: f64) -> String {
     }
 }
 
+/// Takes removed items out of a report. A worktree's build folders go with it.
+pub fn forget(r: &mut Report, gone: &[Removed]) {
+    let inside = super::disk_clean::inside;
+    for g in gone {
+        match g.kind.as_str() {
+            "docker_build_cache" => {
+                if let Some(d) = &mut r.docker {
+                    d.build_cache_bytes = (d.build_cache_bytes - d.prunable()).max(0.0);
+                    d.build_cache_prunable_bytes = Some(0.0);
+                }
+            }
+            "category" => {
+                for a in r.owned.iter_mut().filter(|a| a.id == g.path) {
+                    a.bytes = (a.bytes - g.bytes).max(0.0);
+                    a.reclaimable_bytes = Some(0.0);
+                }
+            }
+            _ => {
+                r.worktrees.retain(|w| !inside(&w.path, &g.path));
+                for w in r.worktrees.iter_mut().filter(|w| inside(&g.path, &w.path)) {
+                    w.bytes = (w.bytes - g.bytes).max(0.0);
+                    if g.kind == "build_cache" {
+                        w.build_cache_bytes = (w.build_cache_bytes - g.bytes).max(0.0);
+                    }
+                }
+                r.build_caches.retain(|c| !inside(&c.path, &g.path));
+            }
+        }
+    }
+}
+
 /// How long a kept-because-open worktree has gone unused, in ms, once that is over a day: the
 /// later of its git activity and its sessions'.
 pub fn idle_ms(w: &Worktree, sessions: &[SessionUse], now: f64) -> Option<f64> {
@@ -892,6 +964,9 @@ pub fn reason_text(r: &str) -> &'static str {
         "unknown_state" => "state unknown",
         "not_found" => "not found",
         "not_a_cache" => "not a build cache",
+        "holds_worktree" => "another worktree is inside it",
+        "tracked" => "tracked by git",
+        "failed" => "couldn't be removed",
         _ => "kept",
     }
 }
@@ -1106,10 +1181,20 @@ impl Storage {
             self.apply(p);
         });
         spawn_local(async move {
-            let res = c
+            let mut res = c
                 .storage_scan(&request_id, refresh, Some(SCAN_TIMEOUT_MS))
                 .await
-                .map_err(err_text)
+                .map_err(err_text);
+            if let Some(report) = res.as_mut().ok().and_then(|v| v["report"].as_object_mut()) {
+                if !report.contains_key("owned") {
+                    let owned = super::disk_clean::list_owned(&c).await;
+                    report.insert(
+                        "owned".into(),
+                        owned.unwrap_or_else(|_| Value::Array(vec![])),
+                    );
+                }
+            }
+            let res = res
                 .inspect(|v| save_cached(key.as_deref(), &v["report"]))
                 .and_then(decode::<ScanResponse>);
             c.unsubscribe(sub);
@@ -1138,6 +1223,21 @@ impl Storage {
         }
     }
 
+    /// On opening the tool: the last report at once, and a new scan when it is old or missing.
+    pub fn open(self) {
+        self.load_status();
+        if self.mock || self.scanning.get_untracked() {
+            return;
+        }
+        if self.report.with_untracked(Option::is_none) {
+            self.load_cached();
+        }
+        let at = self.scanned_at.get_untracked();
+        if at.is_none_or(|at| js_sys::Date::now() - at > FRESH_MS) {
+            self.scan(false);
+        }
+    }
+
     /// Shows the last report saved for the active host, if any. True when one was loaded.
     pub fn load_cached(self) -> bool {
         let Some(key) = cache_key() else { return false };
@@ -1149,8 +1249,6 @@ impl Storage {
         };
         self.nodes.set(vec![]);
         self.finish(Ok(r));
-        // `finish` stamps now; this report is as old as its scan.
-        self.scanned_at.set(c["at"].as_f64());
         true
     }
 
@@ -1159,7 +1257,11 @@ impl Storage {
         self.current.try_set(None);
         match res {
             Ok(r) => {
-                self.scanned_at.try_set(Some(js_sys::Date::now()));
+                // The host's own time: the report may be one it made for another device.
+                let at = js_sys::Date::parse(&r.computed_at);
+                let now = js_sys::Date::now();
+                let at = if at.is_finite() { at.min(now) } else { now };
+                self.scanned_at.try_set(Some(at));
                 if self.nodes.with_untracked(|n| n.is_empty()) {
                     self.nodes.try_set(nodes_from_report(&r));
                 }
@@ -1179,8 +1281,8 @@ impl Storage {
         }
     }
 
-    /// Dry run. `targets` None = every safe candidate.
-    pub fn preview(self, targets: Option<Vec<Target>>) {
+    /// Dry run.
+    pub fn preview(self, targets: Vec<Target>) {
         self.clean.set(Clean::Loading);
         if self.mock {
             let p = super::disk_mock::preview(self.report.get_untracked().as_ref(), targets);
@@ -1194,13 +1296,17 @@ impl Storage {
                 return;
             }
         };
-        let targets = targets.map(|t| serde_json::to_value(t).unwrap_or(Value::Null));
         spawn_local(async move {
-            let res = c
-                .storage_preview_cleanup(targets, Some(CLEAN_TIMEOUT_MS))
+            let sent = serde_json::to_value(&targets).unwrap_or(Value::Null);
+            let mut res = c
+                .storage_preview_cleanup(Some(sent), Some(CLEAN_TIMEOUT_MS))
                 .await
                 .map_err(err_text)
                 .and_then(decode::<Preview>);
+            for i in res.iter_mut().flat_map(|p| &mut p.items) {
+                let same = |t: &&Target| t.kind == i.kind && t.path == i.path;
+                i.asked = targets.iter().find(same).cloned();
+            }
             if self.clean.get_untracked() != Clean::Loading {
                 return;
             }
@@ -1248,16 +1354,16 @@ impl Storage {
             }
         };
         spawn_local(async move {
-            let res = super::disk_job::run_targets(&c, &targets).await;
-            self.ran(res);
+            let r = super::disk_job::run_targets(&c, &targets).await;
+            // Part of a long list may be gone before one part fails.
+            self.ran(match r.error.clone() {
+                Some(e) if r.removed.is_empty() => Err(e),
+                _ => Ok(r),
+            });
         });
     }
 
     fn ran(self, res: Result<RunResult, String>) {
-        let res = res.and_then(|r| match r.error.clone() {
-            Some(e) => Err(e),
-            None => Ok(r),
-        });
         // A toast only when the sheet was closed while the job ran.
         let toast = self.clean.get_untracked() != Clean::Running;
         match &res {
@@ -1276,16 +1382,22 @@ impl Storage {
                 Err(e) => Clean::Failed(e.clone()),
             });
         }
-        if res.is_ok() {
+        if let Ok(r) = res {
             self.picked.try_set(vec![]);
-            if self.mock {
-                return;
+            self.after_clean(&r.removed);
+        }
+    }
+
+    /// Takes what was removed out of the shown report at once, then scans again.
+    pub(super) fn after_clean(self, gone: &[Removed]) {
+        self.report.try_update(|r| {
+            if let Some(r) = r {
+                forget(r, gone);
             }
+        });
+        if !self.mock {
             self.load_status();
-            // The disk map runs only on request: refresh it if one is showing.
-            if self.report.get_untracked().is_some() {
-                self.scan(true);
-            }
+            self.scan(true);
         }
     }
 
@@ -1539,7 +1651,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        assert_eq!(cards(&r).reclaimable, 13.0);
+        assert_eq!(cards(&r, 0.0).reclaimable, 13.0);
     }
 
     #[test]

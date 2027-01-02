@@ -420,6 +420,11 @@ export const ProviderAccountStateSchema = z.object({
   /** True when this account supplies the env overlay for its provider. */
   isActive: z.boolean(),
   /**
+   * How the account signs in. Left out when the daemon cannot tell; an account without it stays
+   * out of sandboxes. A plain string, so a client still reads a list with a kind it does not know.
+   */
+  authKind: z.string().optional(),
+  /**
    * COMPAT(providerAccountAllowedModels): added in v1.4.2, remove after 2027-09-17.
    * See {@link ProviderAccountSchema.shape.allowedModels}. Absent means unrestricted.
    */

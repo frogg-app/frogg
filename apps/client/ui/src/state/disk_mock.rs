@@ -220,6 +220,7 @@ pub fn report() -> Report {
             }),
             cleanable: blocked.is_none(),
             clean_blocked_reason: blocked.map(Into::into),
+            branch_kept: blocked == Some("unmerged"),
         });
         caches.push(BuildCache {
             path: format!("{path}/target"),
@@ -228,6 +229,7 @@ pub fn report() -> Report {
             worktree_path: Some(path.clone()),
             project_root: Some(ROOT.into()),
             in_use: *in_use,
+            idle: *idle > 1.0,
         });
         caches.push(BuildCache {
             path: format!("{path}/node_modules"),
@@ -236,6 +238,7 @@ pub fn report() -> Report {
             worktree_path: Some(path),
             project_root: Some(ROOT.into()),
             in_use: *in_use,
+            idle: *idle > 1.0,
         });
     }
     let wt_frogg: f64 = worktrees
@@ -276,6 +279,7 @@ pub fn report() -> Report {
         containers_bytes: 12.4 * G,
         volumes_bytes: 8.1 * G,
         build_cache_bytes: 21.6 * G,
+        build_cache_prunable_bytes: Some(14.2 * G),
         reclaimable_bytes: 60.0 * G,
     };
     let projects = vec![
@@ -340,6 +344,7 @@ pub fn report() -> Report {
         sessions,
         docker: Some(docker),
         frogg_home_bytes: 1.8 * G,
+        owned: owned(),
     }
 }
 
@@ -392,7 +397,7 @@ fn live(seq: u64) -> bool {
     store().scanning.get_untracked() && seq > 0
 }
 
-pub fn preview(r: Option<&Report>, targets: Option<Vec<Target>>) -> Preview {
+pub fn preview(r: Option<&Report>, targets: Vec<Target>) -> Preview {
     let fallback;
     let r = match r {
         Some(r) => r,
@@ -401,55 +406,46 @@ pub fn preview(r: Option<&Report>, targets: Option<Vec<Target>>) -> Preview {
             &fallback
         }
     };
-    let mut items = Vec::new();
-    for w in &r.worktrees {
-        items.push(PreviewItem {
-            kind: "worktree".into(),
-            path: w.path.clone(),
-            bytes: w.bytes,
-            safe: w.cleanable,
-            reason: w.clean_blocked_reason.clone(),
-        });
-    }
-    for c in &r.build_caches {
-        let inside_clean = r
-            .worktrees
-            .iter()
-            .any(|w| w.cleanable && c.worktree_path.as_deref() == Some(w.path.as_str()));
-        if inside_clean {
-            continue;
-        }
-        items.push(PreviewItem {
-            kind: "build_cache".into(),
-            path: c.path.clone(),
-            bytes: c.bytes,
-            safe: !c.in_use,
-            reason: c.in_use.then(|| "in_use".into()),
-        });
-    }
-    if let Some(d) = &r.docker {
-        items.push(PreviewItem {
-            kind: "docker_build_cache".into(),
-            path: "docker".into(),
-            bytes: d.build_cache_bytes,
-            safe: true,
-            reason: None,
-        });
-    }
-    match targets {
-        Some(t) => items.retain(|i| t.contains(&i.target())),
-        None => items.retain(|i| i.safe),
-    }
-    let total_bytes = items.iter().filter(|i| i.safe).map(|i| i.bytes).sum();
+    let items: Vec<PreviewItem> = targets
+        .into_iter()
+        .map(|t| {
+            let tree = r.worktrees.iter().find(|w| w.path == t.path);
+            let cache = r.build_caches.iter().find(|c| c.path == t.path);
+            let (bytes, reason) = match (t.kind.as_str(), tree, cache) {
+                ("worktree", Some(w), _) => {
+                    let ok = w.cleanable || w.branch_kept && t.allow_unmerged;
+                    let reason = w.clean_blocked_reason.clone().filter(|_| !ok);
+                    (w.bytes, reason)
+                }
+                ("build_cache", _, Some(c)) => {
+                    let ok = !c.in_use || c.idle && t.allow_open;
+                    (c.bytes, (!ok).then(|| "in_use".to_owned()))
+                }
+                ("docker_build_cache", ..) => {
+                    (r.docker.as_ref().map_or(0.0, Docker::prunable), None)
+                }
+                ("path", ..) => (G, None),
+                _ => (0.0, Some("not_found".into())),
+            };
+            PreviewItem {
+                kind: t.kind.clone(),
+                path: t.path.clone(),
+                bytes,
+                safe: reason.is_none(),
+                reason,
+                asked: Some(t),
+            }
+        })
+        .collect();
     Preview {
+        total_bytes: items.iter().filter(|i| i.safe).map(|i| i.bytes).sum(),
         items,
-        total_bytes,
         error: None,
     }
 }
 
 pub fn run(s: Storage, targets: &[Target]) -> RunResult {
-    let p = preview(s.report.get_untracked().as_ref(), Some(targets.to_vec()));
+    let p = preview(s.report.get_untracked().as_ref(), targets.to_vec());
     let removed: Vec<Removed> = p
         .items
         .iter()
@@ -478,25 +474,26 @@ pub fn run(s: Storage, targets: &[Target]) -> RunResult {
     }
 }
 
-/// `daemon.storage.list` for the Clean up tab.
-pub fn owned_list() -> serde_json::Value {
-    let c = |id: &str, bytes: f64, cleanable: bool, reclaim: f64| {
-        serde_json::json!({
-            "id": id, "exists": true, "bytes": bytes, "entryCount": 1, "truncated": false,
-            "cleanable": cleanable, "reclaimableBytes": if cleanable { Some(reclaim) } else { None },
-        })
+/// Frogg's own areas.
+fn owned() -> Vec<OwnedArea> {
+    let c = |id: &str, bytes: f64, reclaim: Option<f64>| OwnedArea {
+        id: id.into(),
+        path: Some(format!("/home/frogg/.frogg/{id}")),
+        exists: true,
+        bytes: bytes * G,
+        cleanable: reclaim.is_some(),
+        reclaimable_bytes: reclaim.map(|r| r * G),
     };
-    serde_json::json!({ "categories": [
-        c("logs", 1.4 * G, true, 1.1 * G),
-        c("tts_cache", 0.31 * G, true, 0.31 * G),
-        c("temp", 2.6 * G, true, 2.2 * G),
-        c("worktrees", 96.0 * G, true, 40.0 * G),
-        c("agents", 3.9 * G, false, 0.0),
-        c("daemon_versions", 1.7 * G, false, 0.0),
-        c("models", 0.9 * G, false, 0.0),
-        c("uploads", 0.2 * G, false, 0.0),
-        c("provider_accounts", 0.6 * G, false, 0.0),
-    ]})
+    vec![
+        c("logs", 1.4, Some(1.1)),
+        c("tts_cache", 0.31, Some(0.31)),
+        c("temp", 2.6, Some(2.2)),
+        c("agents", 3.9, None),
+        c("daemon_versions", 1.7, None),
+        c("models", 0.9, None),
+        c("uploads", 0.2, None),
+        c("provider_accounts", 0.6, None),
+    ]
 }
 
 /// One level under `path` for a drill-in Scan: a fixed spread of folders and files.

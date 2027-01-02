@@ -730,8 +730,9 @@ export interface AgentSession {
   startTurn(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<{ turnId: string }>;
   steerActiveTurn?(prompt: AgentPromptInput, options: SteerActiveTurnOptions): Promise<SteerResult>;
   subscribe(callback: (event: AgentStreamEvent) => void): () => void;
-  /** Reports how many background shells and monitors the session runs, on every change. */
-  watchBackgroundTasks?(callback: (count: number) => void): void;
+  /** Reports how many background shells and monitors the session runs and when the oldest of them
+   * started (ms), on every change. */
+  watchBackgroundTasks?(callback: (count: number, since: number | null) => void): void;
   streamHistory(): AsyncGenerator<AgentStreamEvent>;
   getRuntimeInfo(): Promise<AgentRuntimeInfo>;
   getAvailableModes(): Promise<AgentMode[]>;

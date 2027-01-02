@@ -349,16 +349,14 @@ jobs:
           DAEMON_MATRIX: ${{ steps.platforms.outputs.daemon }}
         # The CI run cuts once its core jobs pass (frogg-next.yml), so only the core artifacts must
         # exist now: the Linux client and the Linux daemon bundles. The rest are attached by
-        # next-late from the same vetted run as they land. The worker package is attached as it is,
-        # which is what kind "daemon" does.
+        # next-late from the same vetted run as they land.
         run: |
           required="frogg-next-rs-linux-x64"
           core='{"include":[]}'
           late='{"include":[
             {"kind":"client","artifact":"frogg-next-rs-windows-x64"},
             {"kind":"client","artifact":"frogg-next-rs-macos-arm64"},
-            {"kind":"client","artifact":"frogg-next-rs-android"},
-            {"kind":"daemon","artifact":"frogg-worker-windows-x64"}]}'
+            {"kind":"client","artifact":"frogg-next-rs-android"}]}'
           for target in $(jq -r '.include[].target' <<<"$DAEMON_MATRIX"); do
             case "$target" in
               linux-*)
@@ -855,44 +853,6 @@ jobs:
       FROGG_NEXT_ANDROID_KEY_ALIAS: ${{ secrets.FROGG_NEXT_ANDROID_KEY_ALIAS }}
       FROGG_NEXT_ANDROID_KEY_PASSWORD: ${{ secrets.FROGG_NEXT_ANDROID_KEY_PASSWORD }}
 
-  # The signed Windows Frogg Worker, built here only when next-late can't attach the CI run's.
-  # Nothing waits for it: until it is there the app says the worker isn't available yet.
-  next-worker:
-    name: worker
-    needs: meta
-    if: (inputs.only || 'all') == 'all' && needs.meta.outputs.client == 'frogg-next' && needs.meta.outputs.reuse != 'true'
-    permissions:
-      contents: read
-    uses: ./.github/workflows/worker-package.yml
-    with:
-      ref: ${{ needs.meta.outputs.tag }}
-      version: ${{ needs.meta.outputs.version }}
-    secrets:
-      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-
-  next-worker-attach:
-    name: attach worker
-    needs: [meta, next-worker]
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-          sparse-checkout: scripts/ci
-      - uses: actions/download-artifact@v8
-        with:
-          name: frogg-worker-windows-x64
-          path: worker-package
-      - name: Attach
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          CLOBBER: ${{ needs.meta.outputs.clobber }}
-        run: bash scripts/ci/release-upload-dir.sh "$RELEASE_TAG" worker-package "$CLOBBER"
-
   # Staged Frogg Next release, when meta vetted the CI run: the Linux client gates publication, the
   # other platforms and daemon targets attach as their CI jobs finish, before or after publication.
   # attach-next-assets.mjs uploads each platform's payloads before its feed entries, and rewrites
@@ -937,6 +897,10 @@ jobs:
     if: needs.meta.outputs.reuse == 'true' && needs.next-core.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    # actions: write starts a CI job again that GitHub never found a machine for.
+    permissions:
+      contents: write
+      actions: write
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.meta.outputs.late_matrix) }}

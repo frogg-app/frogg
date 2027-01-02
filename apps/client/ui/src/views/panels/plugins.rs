@@ -527,6 +527,26 @@ struct Meter {
     text: String,
     detail: Option<String>,
     tone: &'static str,
+    /// Over time, oldest first. With these it is a line on a row of its own, not a bar.
+    values: Vec<f64>,
+}
+
+/// The most points a line can have.
+const MAX_POINTS: usize = 200;
+
+/// The line through `values` in a box of 100 by 100, from 0 at its foot to the highest value. Less
+/// than 1 counts as 1, so that a line of nothing lies on the foot.
+fn line(values: &[f64]) -> String {
+    let top = values.iter().copied().fold(1.0, f64::max);
+    let step = 100.0 / (values.len().max(2) - 1) as f64;
+    let at =
+        |(i, v): (usize, &f64)| format!("{:.2},{:.2}", i as f64 * step, 100.0 - 100.0 * v / top);
+    values
+        .iter()
+        .enumerate()
+        .map(at)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Takes the bars out of a list, by item, so they can move without drawing the list again.
@@ -537,7 +557,18 @@ fn take_meters(v: &mut Value) -> HashMap<String, Vec<Meter>> {
             continue;
         };
         let read = |m: &Value| {
-            let percent = m["percent"].as_f64()?.clamp(0.0, 100.0);
+            let values: Vec<f64> = m["values"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|v| v.as_f64().unwrap_or(0.0).max(0.0))
+                .take(MAX_POINTS)
+                .collect();
+            let percent = match m["percent"].as_f64() {
+                Some(p) => p.clamp(0.0, 100.0),
+                None if values.len() > 1 => 0.0,
+                None => return None,
+            };
             Some(Meter {
                 label: m["label"].as_str().filter(|l| !l.is_empty())?.to_owned(),
                 percent,
@@ -553,6 +584,7 @@ fn take_meters(v: &mut Value) -> HashMap<String, Vec<Meter>> {
                     Some("neutral") => "neutral",
                     _ => "info",
                 },
+                values,
             })
         };
         out.insert(s(item, "id"), all.iter().filter_map(read).take(6).collect());
@@ -569,10 +601,34 @@ fn ItemMeters(
         all.with(|a| id.with_value(|i| a.get(i).cloned()))
             .unwrap_or_default()
     });
+    let labels = move |lines: bool| {
+        let all = mine.get().into_iter();
+        let some = all.filter(|m| (m.values.len() > 1) == lines);
+        some.map(|m| m.label).collect::<Vec<_>>()
+    };
     let bar = move |label: String| {
         let name = label.clone();
         let m = Memo::new(move |_| mine.with(|a| a.iter().find(|m| m.label == label).cloned()));
         let get = move |f: fn(Meter) -> String| move || m.get().map(f).unwrap_or_default();
+        if m.with_untracked(|m| m.as_ref().is_some_and(|m| m.values.len() > 1)) {
+            return view! {
+                <div class="pn-meter pn-meter-wide" data-tone=move || m.get().map(|m| m.tone) title=move || m.get().and_then(|m| m.detail)>
+                    <span class="pn-meter-label">{name.clone()}</span>
+                    <span class="pn-meter-text t-mono">{get(|m| m.text)}</span>
+                    <svg
+                        class="pn-meter-line"
+                        role="img"
+                        aria-label=move || format!("{name}: {}", get(|m| m.text)())
+                        viewBox="0 0 100 100"
+                        preserveAspectRatio="none"
+                    >
+                        <polygon points=get(|m| format!("0,100 {} 100,100", line(&m.values))) />
+                        <polyline points=get(|m| line(&m.values)) />
+                    </svg>
+                </div>
+            }
+            .into_any();
+        }
         view! {
             <div class="pn-meter" data-tone=move || m.get().map(|m| m.tone) title=move || m.get().and_then(|m| m.detail)>
                 <span class="pn-meter-label">{name.clone()}</span>
@@ -590,16 +646,14 @@ fn ItemMeters(
                 </span>
             </div>
         }
+        .into_any()
     };
     view! {
         <Show when=move || mine.with(|m| !m.is_empty())>
             <div class="pn-meters">
-                <For
-                    each=move || mine.with(|a| a.iter().map(|m| m.label.clone()).collect::<Vec<_>>())
-                    key=String::clone
-                    children=bar
-                />
+                <For each=move || labels(false) key=String::clone children=bar />
             </div>
+            <For each=move || labels(true) key=String::clone children=bar />
         </Show>
     }
 }
@@ -1175,7 +1229,8 @@ pub fn init_plugin_themes() {
                 return;
             }
             applied.set_value(turn);
-            app.theme.set_contributed(&contributed_themes(&v));
+            app.theme
+                .set_contributed(&contributed_themes(&v), &contributed_layouts(&v));
             crate::state::plugin_contrib::sync_notices(&v);
             crate::state::plugin_contrib::set_host(crate::state::plugin_contrib::parse(&v));
         });
@@ -1203,7 +1258,7 @@ pub fn init_plugin_themes() {
                     reload();
                 }
                 None if had.is_some() => {
-                    app.theme.set_contributed(&[]);
+                    app.theme.set_contributed(&[], &[]);
                     crate::state::plugin_contrib::sync_notices(&Value::Null);
                     crate::state::plugin_contrib::set_host(Default::default());
                 }
@@ -1216,18 +1271,27 @@ pub fn init_plugin_themes() {
 
 /// `(pluginId, spec)` for every theme in a `plugins.get_contributions` payload.
 pub fn contributed_themes(v: &Value) -> Vec<(String, crate::theme::ThemeSpec)> {
+    contributed(v, "themes")
+}
+
+/// `(pluginId, spec)` for every layout in it.
+pub fn contributed_layouts(v: &Value) -> Vec<(String, crate::theme::LayoutSpec)> {
+    contributed(v, "layouts")
+}
+
+fn contributed<T: serde::de::DeserializeOwned>(v: &Value, kind: &str) -> Vec<(String, T)> {
     v["contributions"]
         .as_array()
         .into_iter()
         .flatten()
         .flat_map(|c| {
             let owner = c["pluginId"].as_str().unwrap_or_default().to_owned();
-            c["themes"]
+            c[kind]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(move |t| {
-                    serde_json::from_value::<crate::theme::ThemeSpec>(t.clone())
+                    serde_json::from_value::<T>(t.clone())
                         .ok()
                         .map(|s| (owner.clone(), s))
                 })
@@ -1276,6 +1340,21 @@ mod tests {
         );
         assert_eq!((&*a[1].text, a[1].tone), ("1 of 2", "warn"));
         assert!(take_meters(&mut json!({"kind": "markdown"})).is_empty());
+    }
+
+    #[test]
+    fn a_meter_with_values_is_a_line() {
+        let mut v = json!({"kind": "list", "items": [{"id": "a", "meters": [
+            {"label": "Jobs", "values": [0, 4, -1, "x"], "text": "4"},
+            {"label": "Short", "values": [1]}]}]});
+        let all = take_meters(&mut v);
+        assert_eq!(all["a"].len(), 1);
+        assert_eq!(all["a"][0].values, [0.0, 4.0, 0.0, 0.0]);
+        assert_eq!(
+            line(&[0.0, 4.0, 2.0]),
+            "0.00,100.00 50.00,0.00 100.00,50.00"
+        );
+        assert_eq!(line(&[0.0, 0.0]), "0.00,100.00 100.00,100.00");
     }
 
     #[test]

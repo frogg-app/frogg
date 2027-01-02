@@ -110,14 +110,15 @@ async fn load_accounts(c: DaemonClient) -> config::Answer {
     }
     // Model catalogue per provider, for the default-model and model-access pickers.
     let mut models = serde_json::Map::new();
-    if let Ok(snap) = crate::state::config::settled_snapshot(&c).await {
-        for e in entries(&Some(snap)) {
+    let snap = config::settled_snapshot(&c).await.ok();
+    if snap.is_some() {
+        for e in entries(&snap) {
             if let Some(m) = e.get("models") {
                 models.insert(s(&e, "provider"), m.clone());
             }
         }
     }
-    Ok(json!({ "list": list, "usage": usage, "models": models }))
+    Ok(json!({ "list": list, "usage": usage, "models": models, "snapshot": snap }))
 }
 
 #[component]
@@ -349,6 +350,11 @@ fn HostAccounts(host: Host, named: bool) -> impl IntoView {
                     None => groups.push((p, vec![a])),
                 }
             }
+            // A provider the host doesn't have shows only while it still holds a sign-in.
+            let on_host = |p: &str| config::on_host(d.get("snapshot"), p);
+            groups.retain(|(p, accts)| {
+                on_host(p) || accts.iter().any(|a| a["authenticated"] == true)
+            });
             let rest: Vec<String> = d
                 .pointer("/list/capabilities")
                 .and_then(Value::as_array)
@@ -356,7 +362,7 @@ fn HostAccounts(host: Host, named: bool) -> impl IntoView {
                 .unwrap_or_default()
                 .iter()
                 .map(|c| s(c, "provider"))
-                .filter(|p| !groups.iter().any(|g| &g.0 == p))
+                .filter(|p| on_host(p) && !groups.iter().any(|g| &g.0 == p))
                 .collect();
             // Providers whose extra accounts are switched on. An older daemon that does not say is
             // taken as on, so its accounts stay addable.
@@ -690,7 +696,7 @@ fn AddAccount(
 
 // ----- permission modes -----------------------------------------------------------------------
 
-const PROVIDERS: [&str; 4] = ["Claude Code", "Codex", "Copilot", "OpenCode"];
+const PROVIDERS: [&str; 4] = ["claude", "codex", "copilot", "opencode"];
 
 const MODES: &[(&str, &str, [&str; 4])] = &[
     (
@@ -735,6 +741,12 @@ pub fn PermissionModes() -> impl IntoView {
         }
         opts(&o)
     };
+    // Columns for the providers the host has.
+    let cfg = config::get();
+    let shown = Memo::new(move |_| {
+        PROVIDERS.map(|p| cfg.providers.with(|h| config::on_host(h.as_ref(), p)))
+    });
+    let columns = move || (0..PROVIDERS.len()).filter(move |i| shown.get()[*i]);
     view! {
         <Lede>"One vocabulary across providers. Each mode maps to the provider’s own name; providers that lack a level skip it in the picker."</Lede>
         <Section title="Modes">
@@ -743,7 +755,7 @@ pub fn PermissionModes() -> impl IntoView {
                     <thead>
                         <tr>
                             <th class="t-label">"Mode"</th>
-                            {PROVIDERS.iter().map(|p| view! { <th class="t-label">{*p}</th> }).collect_view()}
+                            {move || columns().map(|i| view! { <th class="t-label">{provider_label(PROVIDERS[i])}</th> }).collect_view()}
                         </tr>
                     </thead>
                     <tbody>
@@ -753,7 +765,7 @@ pub fn PermissionModes() -> impl IntoView {
                                     <span class="set-row-label">{*name}</span>
                                     <span class="set-row-hint">{*desc}</span>
                                 </td>
-                                {map.iter().map(|v| view! { <td class="t-mono" class:faint=*v == "—">{*v}</td> }).collect_view()}
+                                {move || columns().map(|i| view! { <td class="t-mono" class:faint=map[i] == "—">{map[i]}</td> }).collect_view()}
                             </tr>
                         }).collect_view()}
                     </tbody>
@@ -800,7 +812,12 @@ pub fn PlanUsage() -> impl IntoView {
         <Section title="Plan usage">
             <RpcStatus rpc=usage what="usage">
                 {move || {
-                    let list = usage.data.get().and_then(|d| d.get("providers").and_then(Value::as_array).cloned()).unwrap_or_default();
+                    let mut list = usage.data.get().and_then(|d| d.get("providers").and_then(Value::as_array).cloned()).unwrap_or_default();
+                    // One with nothing to report is listed only if the host has it.
+                    list.retain(|p| {
+                        s(p, "status") != "unavailable"
+                            || config::get().providers.with(|h| config::on_host(h.as_ref(), &s(p, "providerId")))
+                    });
                     if list.is_empty() {
                         return view! { <Block><span class="set-row-hint">"No provider reports plan usage on this host."</span></Block> }.into_any();
                     }

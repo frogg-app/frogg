@@ -18,6 +18,7 @@ import {
   reach,
   browserHelp,
   downloadItems,
+  pairItems,
   buildHelp,
   CI_EMPTY,
   ciForm,
@@ -31,11 +32,14 @@ import {
   type Ci,
   type Computer,
 } from "./view.ts";
+import { History } from "./history.ts";
 import { Offer } from "./worker-app.ts";
 
 /** Those in the worker's runtime folder; see .github/actions/package-worker/package.sh. */
 const PLAYWRIGHT_VERSIONS = ["1.63", "1.66"];
 const REFRESH_MS = 1000;
+/** As `LIFE` in the hub's pairing.rs. */
+const CODE_MS = 10 * 60_000;
 /** An open panel asks again after each refresh, so one that hasn't for this long is closed. */
 const WATCHED_MS = 30_000;
 /** How often projects are looked through for repositories to offer CI for. */
@@ -119,6 +123,8 @@ export default async function activate(ctx: PluginContext): Promise<void> {
     onChange: refreshSoon,
     log: (message) => ctx.log.info(message),
   });
+  if (!unsupported) offer.feed.watch();
+  const history = await History.open(ctx.plugin.dataDir);
 
   function updateCi(now: Ci): void {
     const known = new Set(ci.providers.map((p) => p.id));
@@ -136,8 +142,10 @@ export default async function activate(ctx: PluginContext): Promise<void> {
     update(computers);
   }
 
+  let pairing: { text: string; until: Date } | null = null;
   let drawn = 0;
   function onComputers(all: Computer[]): void {
+    history.note(all);
     if (!sameButUsage(all, computers)) return update(all);
     // Comes every few seconds. Every refresh reaches all connected apps, so only while someone looks.
     computers = all;
@@ -191,10 +199,16 @@ export default async function activate(ctx: PluginContext): Promise<void> {
       onReady: (k) => {
         key = k;
         problem = null;
+        pairing = null; // a new hub knows no code
         ctx.log.info(`workers connect on port ${p}`);
       },
       onComputers,
       onCi: updateCi,
+      onJoined: (name) => {
+        pairing = null;
+        ctx.ui.notify(`${name || "A computer"} is paired as a worker.`);
+        ctx.ui.refreshPanel("pair");
+      },
       onLog: (message) => ctx.log.info(message),
       onError: (e) => {
         problem = e;
@@ -318,6 +332,7 @@ export default async function activate(ctx: PluginContext): Promise<void> {
     githubStop?.abort();
     toolbox.stop();
     offer.stop();
+    void history.stop();
     hub?.stop();
   });
 
@@ -334,6 +349,7 @@ export default async function activate(ctx: PluginContext): Promise<void> {
     "workers.approve": "approve",
     "workers.reject": "reject",
     "workers.remove": "remove",
+    "workers.update": "update",
     "ci.allow": "provider-allow",
     "ci.block": "provider-block",
     "ci.remove": "provider-remove",
@@ -418,7 +434,7 @@ export default async function activate(ctx: PluginContext): Promise<void> {
       kind: "list",
       items: [
         ...(agentNote ? [{ id: "agents", title: "Agents' browsers", subtitle: agentNote }] : []),
-        ...panelItems(computers, offer.version),
+        ...panelItems(computers, offer.version ?? undefined, (code) => history.of(code)),
       ],
       emptyText: problem ? `Not running: ${problem}` : "No workers yet. See Install.",
     };
@@ -429,16 +445,44 @@ export default async function activate(ctx: PluginContext): Promise<void> {
       await port("port", 6970),
       lanAddress(),
     );
-  ctx.rpc.handle("panel.download.render", async () => ({
-    kind: "list",
-    items: problem ? [] : downloadItems((await address()).url, await offer.state()),
-    emptyText: `Not running: ${problem}`,
-  }));
-  ctx.rpc.handle("worker.get", async (_, context: PluginRpcContext) => {
+  ctx.rpc.handle("panel.download.render", async () => {
+    if (!unsupported) offer.feed.look();
+    return {
+      kind: "list",
+      items: problem ? [] : downloadItems((await address()).url, await offer.state()),
+      emptyText: `Not running: ${problem}`,
+    };
+  });
+  ctx.rpc.handle("worker.check", async (_, context: PluginRpcContext) => {
     person(context);
     if (unsupported) throw new Error(`Not running: ${unsupported}.`);
-    await offer.get();
+    await offer.feed.check();
     return { ok: true };
+  });
+  ctx.rpc.handle("worker.get", async (params, context: PluginRpcContext) => {
+    person(context);
+    if (unsupported) throw new Error(`Not running: ${unsupported}.`);
+    await offer.get(String((params as { platform?: unknown } | null)?.platform ?? ""));
+    return { ok: true };
+  });
+  ctx.rpc.handle("workers.pair-code", async (_, context: PluginRpcContext) => {
+    person(context);
+    if (!hub) throw new Error("Frogg Workers isn't running on this host.");
+    const text = await hub.send("pair-code", "");
+    if (!text) throw new Error("Frogg Workers made no code. Try again.");
+    pairing = { text, until: new Date(Date.now() + CODE_MS) };
+    ctx.ui.refreshPanel("pair");
+    return { ok: true };
+  });
+  ctx.rpc.handle("panel.pair.render", async (_, context: PluginRpcContext) => {
+    if (pairing && pairing.until.getTime() <= Date.now()) pairing = null;
+    // The code lets a computer in, so it is for people only.
+    const visible = context?.agentId ? null : pairing;
+    return {
+      kind: "list",
+      items: problem ? [] : pairItems((await address()).typed, visible),
+      emptyText: `Not running: ${problem}`,
+    };
   });
   ctx.rpc.handle("panel.add.render", async () => ({
     kind: "markdown",

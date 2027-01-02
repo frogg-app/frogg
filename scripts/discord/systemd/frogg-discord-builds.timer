@@ -1,0 +1,9 @@
+[Unit]
+Description=Check the Frogg Discord triage build folders hourly
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=60min
+
+[Install]
+WantedBy=timers.target

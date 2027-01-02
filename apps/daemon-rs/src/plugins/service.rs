@@ -1548,6 +1548,7 @@ impl PluginService {
                         "composerActions": list("composerActions"), "tabs": list("tabs"),
                         "settings": list("settings"),
                         "themes": if has("ui.contribute") { list("themes") } else { json!([]) },
+                        "layouts": if has("ui.contribute") { list("layouts") } else { json!([]) },
                         "badges": p.badges.lock().unwrap().clone(),
                         "notices": p.notices.lock().unwrap().clone(),
                     }),

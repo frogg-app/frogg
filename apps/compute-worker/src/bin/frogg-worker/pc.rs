@@ -13,6 +13,11 @@ pub struct Snapshot {
     pub cpu: f64,
     /// Part of `cpu` used by the sandbox, if it can be measured.
     pub sandbox_cpu: Option<f64>,
+    /// Percent in use, of memory and of the graphics card. Not every PC says.
+    pub memory: Option<u8>,
+    pub gpu: Option<u8>,
+    /// A sandbox is up or starting, and part of `memory` and `gpu` is its own.
+    pub working: bool,
 }
 
 #[cfg(windows)]
@@ -63,7 +68,9 @@ impl Monitor {
                 let n =
                     |f: &FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
                 // Kernel time includes idle time.
-                let now = (n(kernel) + n(user), n(idle), sandbox_time());
+                // What runs without a sandbox is measured exactly, and spares the process list.
+                let jobs = crate::sandbox::host_time().or_else(sandbox_time);
+                let now = (n(kernel) + n(user), n(idle), jobs);
                 if let Some(last) = self.last {
                     let all = now.0.saturating_sub(last.0).max(1) as f64;
                     s.cpu = 100.0 - 100.0 * now.1.saturating_sub(last.1) as f64 / all;
@@ -129,11 +136,17 @@ fn sandbox_time() -> Option<u64> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+#[path = "linux_pc.rs"]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{memory, Monitor};
+
+#[cfg(not(any(windows, target_os = "linux")))]
 #[derive(Default)]
 pub struct Monitor {}
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 impl Monitor {
     pub fn read(&mut self) -> Snapshot {
         Snapshot::default()
@@ -151,7 +164,11 @@ pub fn memory_mb() -> u32 {
     }
     (m.ullTotalPhys >> 20) as u32
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn memory_mb() -> u32 {
+    memory().map_or(0, |m| m.1)
+}
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn memory_mb() -> u32 {
     0
 }

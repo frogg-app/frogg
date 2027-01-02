@@ -195,6 +195,38 @@ export const PluginThemeContributionSchema = z.object({
 });
 export type PluginThemeContribution = z.infer<typeof PluginThemeContributionSchema>;
 
+/**
+ * Layout for the Rust client (THEMING.md "Your own layouts"): where the app's shared panels go.
+ * Listed for every theme as `<pluginId>.<id>`; a theme of the same plugin names it by its own id.
+ * Placement values are open strings: the client ignores the ones it does not know, takes the
+ * rest from `extends` and holds sizes to usable ranges. Requires "ui.contribute".
+ */
+const LayoutPlaceSchema = z.string().max(32).optional();
+const LayoutSizeSchema = z.number().min(0).max(4000).optional();
+export const PluginLayoutContributionSchema = z.object({
+  id: ContributionIdSchema,
+  label: TitleSchema,
+  description: z.string().max(200).optional(),
+  extends: z.string().max(64).optional(),
+  nav: LayoutPlaceSchema,
+  sessions: LayoutPlaceSchema,
+  side: LayoutPlaceSchema,
+  header: LayoutPlaceSchema,
+  composer: LayoutPlaceSchema,
+  usage: LayoutPlaceSchema,
+  surface: LayoutPlaceSchema,
+  aside: z.boolean().optional(),
+  asidePlace: LayoutPlaceSchema,
+  columnSearch: z.boolean().optional(),
+  statusInColumn: z.boolean().optional(),
+  columnWidth: LayoutSizeSchema,
+  railWidth: LayoutSizeSchema,
+  timelineWidth: LayoutSizeSchema,
+  gutter: LayoutSizeSchema,
+  asideWidth: LayoutSizeSchema,
+});
+export type PluginLayoutContribution = z.infer<typeof PluginLayoutContributionSchema>;
+
 export const PLUGIN_SETTING_TYPES = ["string", "secret", "number", "boolean", "select"] as const;
 export const PluginSettingTypeSchema = z.enum(PLUGIN_SETTING_TYPES);
 
@@ -269,6 +301,7 @@ export const PluginContributesSchema = z.object({
   settings: z.array(PluginSettingFieldSchema).max(100).optional(),
   features: z.array(PluginBuiltinFeatureSchema).max(PLUGIN_BUILTIN_FEATURES.length).optional(),
   themes: z.array(PluginThemeContributionSchema).max(10).optional(),
+  layouts: z.array(PluginLayoutContributionSchema).max(10).optional(),
   tabs: z.array(PluginTabSchema).max(30).optional(),
 });
 export type PluginContributes = z.infer<typeof PluginContributesSchema>;
@@ -335,6 +368,12 @@ function surfaceIssues(
     issues.push({
       path: ["capabilities"],
       message: 'themes contributions require the "ui.contribute" capability',
+    });
+  }
+  if (c.layouts?.length && !capabilities.includes("ui.contribute")) {
+    issues.push({
+      path: ["capabilities"],
+      message: 'layouts contributions require the "ui.contribute" capability',
     });
   }
   if (c.views?.length) {
@@ -436,6 +475,7 @@ function contributionIssues(
     settings: (c.settings ?? []).map((x) => x.key),
     features: [...(c.features ?? [])],
     themes: (c.themes ?? []).map((x) => x.id),
+    layouts: (c.layouts ?? []).map((x) => x.id),
   };
   for (const [key, ids] of Object.entries(idLists)) {
     if (new Set(ids).size !== ids.length)

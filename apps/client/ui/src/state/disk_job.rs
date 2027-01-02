@@ -72,7 +72,17 @@ pub fn label(t: &Target) -> String {
     if t.kind == "docker_build_cache" {
         return "Docker build cache".into();
     }
-    super::disk::tail(&t.path).to_owned()
+    label_of(&t.path)
+}
+
+/// A worktree by its name, a build folder with the folder it is in: "agent-x/target".
+pub fn label_of(path: &str) -> String {
+    let name = super::disk::tail(path);
+    if !matches!(name, "target" | "node_modules") {
+        return name.to_owned();
+    }
+    let parent = path[..path.len() - name.len()].trim_end_matches(['/', '\\']);
+    format!("{}/{name}", super::disk::tail(parent))
 }
 
 /// Starts a job of `total` items.
@@ -107,9 +117,31 @@ pub fn set_current(current: Option<String>) {
     });
 }
 
+/// Removes `targets`, a part at a time: the daemon takes a limited number in one request, and has
+/// to answer each in time. `error` is the first part's that failed; the rest are not tried then.
+pub async fn run_targets(c: &frogg_client_core::DaemonClient, targets: &[Target]) -> RunResult {
+    const PART: usize = 40;
+    let mut all = RunResult::default();
+    for part in targets.chunks(PART) {
+        match run_part(c, part).await {
+            Ok(r) => {
+                all.removed.extend(r.removed);
+                all.skipped.extend(r.skipped);
+                all.bytes_freed += r.bytes_freed;
+                all.error = r.error;
+            }
+            Err(e) => all.error = Some(e),
+        }
+        if all.error.is_some() {
+            break;
+        }
+    }
+    all
+}
+
 /// `daemon.storage.run_cleanup` with the job's bar following its progress pushes, on top of
 /// what earlier steps of the same job already counted.
-pub async fn run_targets(
+async fn run_part(
     c: &frogg_client_core::DaemonClient,
     targets: &[Target],
 ) -> Result<RunResult, String> {

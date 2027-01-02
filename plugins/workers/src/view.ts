@@ -22,12 +22,17 @@ export interface Computer {
   ci?: boolean;
   /** It runs one now, and nothing else beside it. */
   ciJob?: boolean;
+  /** Its owner turned the sandbox off, so jobs run on the PC itself. Missing from older hubs. */
+  unsandboxed?: boolean;
   /** Its own reason for the current limit, e.g. "PC is in use". */
   why: string;
   /** While working: CPU use of the whole PC, of the sandbox (255 when unknown) and the limit. */
   load?: [number, number, number] | null;
   /** How busy the PC is. Missing from older workers. */
   usage?: Usage | null;
+  /** It can be asked to update now, and how that goes, once it was asked. Missing from older hubs. */
+  canUpdate?: boolean;
+  update?: string | null;
 }
 
 export interface Usage {
@@ -56,6 +61,8 @@ export interface Download {
   file: string;
   bytes: number;
   sha?: string;
+  /** Unknown for a zip that came with the plugin. */
+  version?: string;
 }
 
 const SYSTEMS: Record<string, string> = { windows: "Windows", macos: "macOS", linux: "Linux" };
@@ -125,13 +132,59 @@ export function sameButUsage(a: Computer[], b: Computer[]): boolean {
 const RANK = { waiting: 0, approved: 1, rejected: 2 };
 
 /** Whether `a` is an older x.y.z than `b`. */
-function older(a: string, b: string): boolean {
+export function older(a: string, b: string): boolean {
   const [x, y] = [a, b].map((v) => v.split(".").map(Number));
   const i = y.findIndex((n, k) => n !== x[k]);
   return i >= 0 && (x[i] ?? 0) < y[i];
 }
 
-export function panelItems(all: Computer[], latest = "0.0.0") {
+/** A line of the jobs a worker was sent. Apps that don't draw lines leave it out. */
+function sentLine(values: number[]) {
+  const all = values.reduce((a, b) => a + b, 0);
+  return {
+    label: "Jobs",
+    values,
+    text: `${all} in the last 24 hours`,
+    detail: "Jobs sent to this worker, per half hour",
+    tone: "info",
+  };
+}
+
+/** What a worker does about its update; `latest` when it has an older version. */
+function updating(c: Computer, latest: string | null): string | null {
+  if (!latest) return null;
+  if (c.update) return c.update;
+  // Those that can't be asked still look by themselves, since 0.8.3.
+  if (c.canUpdate) return `${latest} is out`;
+  if (!older(c.version, "0.8.3")) return `updates itself to ${latest} within 6 hours`;
+  return `update to ${latest} under Install`;
+}
+
+/** The code that is on show, or a button that makes one. */
+export function pairItems(host: string, code: { text: string; until: Date } | null) {
+  const make = (text: string) => ({ label: text, method: "workers.pair-code" });
+  if (!code)
+    return [
+      {
+        id: "pair",
+        title: "Pair a PC",
+        subtitle: "Shows an address and a short code to type in Frogg Worker on that PC",
+        actions: [make("Get a pairing code")],
+      },
+    ];
+  const time = code.until.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  return [
+    { id: "pair-address", title: host, subtitle: "Address" },
+    {
+      id: "pair-code",
+      title: code.text,
+      subtitle: `Code. It lets one PC in, until ${time} on this host's clock`,
+      actions: [make("New code")],
+    },
+  ];
+}
+
+export function panelItems(all: Computer[], latest = "0.0.0", sent?: (code: string) => number[]) {
   const sorted = [...all].sort(
     (a, b) => RANK[a.state] - RANK[b.state] || label(a).localeCompare(label(b)),
   );
@@ -144,32 +197,42 @@ export function panelItems(all: Computer[], latest = "0.0.0") {
       params,
       confirm: "Press again to remove",
     };
+    const outdated = c.state === "approved" && c.connected && older(c.version, latest);
     const actions = {
       waiting: [approve, { label: "Reject", method: "workers.reject", params }],
-      approved: [remove],
+      approved: [
+        ...(outdated && c.canUpdate ? [{ label: "Update", method: "workers.update", params }] : []),
+        remove,
+      ],
       rejected: [approve],
     }[c.state];
     const live = c.state === "approved" && c.connected;
     const detail = live && c.why ? c.why : null;
+    const lines = [
+      ...(live ? meters(c) : []),
+      ...(sent && c.state === "approved" ? [sentLine(sent(c.code))] : []),
+    ];
     const [, worker, limit] = c.load ?? [0, 255, 0];
     const cpu = live && !c.usage && worker !== 255 ? `CPU ${worker}% of ${limit}% allowed` : null;
     return {
       id: c.code,
-      title: label(c),
+      // What an offline one runs now isn't known: the host remembers what it had when it was approved.
+      title: live && c.version ? `${label(c)} · ${c.version}` : label(c),
       subtitle: [
         system(c),
         `code ${c.code}`,
         detail,
         live && c.builds && "takes builds",
         live && c.ci && "takes CI jobs",
+        live && c.unsandboxed && "no sandbox",
         cpu,
-        live && older(c.version, latest) ? `update to ${latest} under Install` : null,
+        updating(c, outdated ? latest : null),
       ]
         .filter(Boolean)
         .join(" · "),
       badge: status(c),
       actions,
-      meters: live && c.usage ? meters(c) : undefined,
+      meters: lines.length > 0 ? lines : undefined,
     };
   });
 }
@@ -334,43 +397,64 @@ export function summary(all: Computer[]): string {
   return approved.map((c) => `${label(c)}: ${status(c).toLowerCase()}`).join(", ");
 }
 
-/** The download as a row with a button. */
-export function downloadItems(base: string, offer: OfferState) {
-  const { downloads, version, missing, getting, problem } = offer;
-  let mark = {};
-  if (getting !== null) mark = { badge: `Downloading, ${getting}%`, tone: "info" };
-  else if (problem) mark = { badge: "Failed", tone: "bad" };
-  if (missing)
-    return [
-      {
-        id: "get",
-        title: "Get Frogg Worker for Windows",
-        subtitle:
-          problem ??
-          `Version ${version} · ${size(Math.round(missing.bytes / 1e6))} · this host gets it once from Frogg's release and then offers it here`,
-        ...mark,
-        detail: [
-          problem && `**Could not get it:** ${problem}`,
-          `- From: ${missing.url}\n- SHA-256: \`${missing.sha}\``,
-        ]
-          .filter(Boolean)
-          .join("\n\n"),
-        actions:
-          getting !== null
-            ? []
-            : [{ label: problem ? "Try again" : "Download to this host", method: "worker.get" }],
-      },
-    ];
-  return downloads.map((d) => {
-    const made = Object.entries(SYSTEMS).find(([k]) => d.file.includes(k))?.[1] ?? d.file;
+/** "Windows" for windows-x64, "macOS (arm64)" for macos-arm64. */
+function platformName(platform: string): string {
+  const [os, arch] = platform.split("-");
+  const plain = arch === "x64" && os !== "macos";
+  return `${SYSTEMS[os] ?? os}${plain ? "" : ` (${arch})`}`;
+}
+
+/** The packages here, each with its link, and those this host can get, each with a button. */
+export function downloadItems(base: string, { downloads, version, missing, problem }: OfferState) {
+  const here = downloads.map((d) => {
+    const platform = /([a-z0-9]+-[a-z0-9_]+)\.zip$/.exec(d.file)?.[1];
     return {
       id: d.file,
-      title: `Download for ${made}`,
-      subtitle: `Version ${version} · ${Math.round(d.bytes / 1e6)} MB zip`,
+      title: `Download for ${platform ? platformName(platform) : d.file}`,
+      subtitle: `Version ${d.version ?? version} · ${Math.round(d.bytes / 1e6)} MB zip`,
       url: `${base}/download/${d.file}`,
       detail: d.sha && `SHA-256: \`${d.sha}\``,
     };
   });
+  const more = missing.map((m) => {
+    let mark = {};
+    if (m.getting !== null) mark = { badge: `Downloading, ${m.getting}%`, tone: "info" };
+    else if (m.problem) mark = { badge: "Failed", tone: "bad" };
+    return {
+      id: `get-${m.platform}`,
+      title: `Get Frogg Worker for ${platformName(m.platform)}`,
+      subtitle:
+        m.problem ??
+        `Version ${version} · ${size(Math.round(m.bytes / 1e6))} · this host gets it once from Frogg's release and then offers it here`,
+      ...mark,
+      detail: [
+        m.problem && `**Could not get it:** ${m.problem}`,
+        `- From: ${m.url}\n- SHA-256: \`${m.sha}\``,
+      ]
+        .filter(Boolean)
+        .join("\n\n"),
+      actions:
+        m.getting !== null
+          ? []
+          : [
+              {
+                label: m.problem ? "Try again" : "Download to this host",
+                method: "worker.get",
+                params: { platform: m.platform },
+              },
+            ],
+    };
+  });
+  if (version) return [...here, ...more];
+  const none = problem
+    ? {
+        id: "feed",
+        title: "Frogg Worker can't be reached yet",
+        subtitle: `This host could not read which version is current: ${problem}`,
+        actions: [{ label: "Try again", method: "worker.check" }],
+      }
+    : { id: "feed", title: "Looking for the current Frogg Worker", subtitle: "One moment" };
+  return [...here, none];
 }
 
 /** Where other computers reach this host: for the pairing link, and for downloads. */
@@ -378,26 +462,28 @@ export function reach(setting: string, port: number, found: string) {
   const text = setting.trim();
   const web = /^https:\/\/([a-z0-9.-]+)(?::443)?\/?$/i.exec(text)?.[1];
   // A worker takes port 443 to mean a web address, with TLS and a WebSocket.
-  if (web) return { link: `${web}:443`, url: `https://${web}`, web: true };
+  if (web) return { link: `${web}:443`, url: `https://${web}`, typed: web, web: true };
   if (text.includes("/")) {
     throw new Error("Address of this host: use a name, an IP address or https://name.");
   }
   const address = `${text || found}:${port}`;
-  return { link: address, url: `http://${address}`, web: false };
+  // Frogg Worker knows the usual port, but takes a name with dots for a web address first.
+  const typed = port === 6970 && !/[a-z]/i.test(text || found) ? text || found : address;
+  return { link: address, url: `http://${address}`, typed, web: false };
 }
 
 /** Apps that can install the worker themselves look for the pairing link in this text. */
 export function addGuide(link: string, web = false): string {
   return [
-    "On the computer you want to lend, with Windows 11 Pro:",
+    "On the computer you want to lend, with Windows 11 Pro or Linux on x64:",
     [
-      "1. Download Frogg Worker below (this host may have to get it first), extract the zip to a folder you'll keep, and run **frogg-worker.exe**.",
-      "2. Copy this link, then press **Pair** in Frogg Worker:",
+      "1. Download Frogg Worker below (this host may have to get it first), extract the zip to a folder you'll keep, and run **frogg-worker.exe**. On Linux, run **./install.sh** in a terminal instead.",
+      "2. Press **Get a pairing code** above. In Frogg Worker press **Pair** and type the address and the code. In a terminal: `frogg-worker --pair <address> <code>`",
     ].join("\n"),
+    "Frogg Worker sets up the rest. The code also approves the computer.",
+    `**Without a code**, or with Frogg Worker before 0.8.8: copy this link and press **Pair** there${web ? " (0.7 or newer)" : ""}. Frogg then asks you to approve the computer.`,
     `\`\`\`\n${link}\n\`\`\``,
-    ...(web ? ["This link works over the internet and needs Frogg Worker 0.7 or newer."] : []),
-    "Frogg Worker sets up the rest, and Frogg asks you to approve the computer.",
-    "**To update:** extract the new zip to a new folder and run **frogg-worker.exe** there. It takes over from the old one, which ends its jobs, and keeps the pairing and settings. Then delete the old folder.",
+    "**To update:** Frogg Worker does it by itself, or press **Update** under Workers. Before 0.8.3, install it once more as above. It takes over from the old one and keeps the pairing and settings.",
   ].join("\n\n");
 }
 

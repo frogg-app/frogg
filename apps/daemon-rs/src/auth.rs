@@ -94,6 +94,8 @@ pub struct AuthConfig {
     pub claim_mode: bool,
     /// `trustedProxies`: whose X-Forwarded-For is believed when resolving the caller.
     pub trusted_proxies: netclass::TrustedProxies,
+    /// Guest mode (`guest_daemon/`): see [`AuthConfig::for_guest`].
+    pub guest: bool,
 }
 
 /// How an admitted bearer authenticated, for the front's session channel to Node
@@ -127,6 +129,21 @@ pub enum Decision {
 }
 
 impl AuthConfig {
+    /// What a guest daemon admits, whatever its files and environment say: devices, as developers
+    /// at most. No password, no local token, and never open for claiming.
+    pub fn for_guest(mut self) -> Self {
+        self.guest = true;
+        self.password_hash = None;
+        self.local_token = None;
+        self.claimed_at = true;
+        self.claim_mode = false;
+        self.trust_lan = false;
+        for device in &mut self.devices {
+            device.role = device.role.min(Role::Developer);
+        }
+        self
+    }
+
     /// Matches `claimStore.isClaimed()`: latched by `claimedAt`, or any device.
     /// A password alone does not claim the daemon.
     pub fn is_claimed(&self) -> bool {
@@ -260,6 +277,11 @@ pub fn verify_password(token: &str, hash: &str) -> bool {
         }
     }
     ok
+}
+
+/// Whether [`verify_password`] can check against `hash` as scrypt.
+pub fn is_scrypt_hash(hash: &str) -> bool {
+    verify_scrypt("", hash).is_some()
 }
 
 fn verify_scrypt(token: &str, hash: &str) -> Option<bool> {

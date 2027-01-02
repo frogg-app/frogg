@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  MAX_RESTARTS,
   STAGING_PREFIX,
   checksumsFromAssets,
   replaceSharedAsset,
   sharedFilesCurrent,
+  unstartedJob,
+  waitForArtifact,
 } from "./attach-next-assets.mjs";
 
 const digest = (c) => `sha256:${c.repeat(64)}`;
@@ -167,4 +170,70 @@ test("staged copies are left out of the checksum list", () => {
     checksumsFromAssets(assets, "1.0.0-next.2"),
     `${"a".repeat(64)}  Frogg-Next-1.0.0-next.2-linux-x64.AppImage\n`,
   );
+});
+
+// As GitHub reported the Mac job of next.59 (run 52994337135), which never got a machine.
+const dropped = {
+  id: 7,
+  name: "rust client / desktop macos-arm64",
+  conclusion: "cancelled",
+  runner_name: "",
+  steps: [],
+};
+const MAC = "frogg-next-rs-macos-arm64";
+
+test("only a job that never got a machine is started again", () => {
+  const failed = { conclusion: "failure" };
+  assert.equal(unstartedJob(failed, [dropped], MAC), dropped);
+  const daemon = { ...dropped, name: "daemon / daemon bundle darwin-arm64" };
+  assert.equal(unstartedJob(failed, [dropped, daemon], "daemon-bundle-darwin-arm64"), daemon);
+  const apk = { ...dropped, name: "rust client / android / apk" };
+  assert.equal(unstartedJob(failed, [dropped, apk], "frogg-next-rs-android"), apk);
+  assert.equal(unstartedJob(failed, [dropped], "frogg-next-rs-windows-x64"), null);
+  assert.equal(unstartedJob({ conclusion: "cancelled" }, [dropped], MAC), null);
+  const broken = {
+    ...dropped,
+    conclusion: "failure",
+    runner_name: "GitHub Actions 1",
+    steps: [{}],
+  };
+  assert.equal(unstartedJob(failed, [broken], MAC), null);
+  assert.equal(unstartedJob(failed, [{ ...dropped, conclusion: "skipped" }], MAC), null);
+});
+
+/** A run whose Mac job gets a machine on try `works`. */
+function fakeRun({ works, job = dropped, refuse = 0 }) {
+  const api = { tries: 1, restarts: [], going: false };
+  return Object.assign(api, {
+    hasArtifact: () => !api.going && api.tries >= works,
+    run: () => ({ status: api.going ? "in_progress" : "completed", conclusion: "failure" }),
+    jobs: () => [job],
+    restart: (id) => {
+      if (refuse-- > 0) throw new Error("already running");
+      api.restarts.push(id);
+      api.tries += 1;
+      api.going = true;
+    },
+    pause: async () => {
+      api.going = false;
+    },
+  });
+}
+
+test("waiting for an artifact starts its dropped job again until it is built", async () => {
+  const third = fakeRun({ works: 3 });
+  await waitForArtifact(third, MAC);
+  assert.deepEqual(third.restarts, [7, 7]);
+
+  const raced = fakeRun({ works: 2, refuse: 1 });
+  await waitForArtifact(raced, MAC);
+  assert.deepEqual(raced.restarts, [7]);
+
+  const never = fakeRun({ works: Infinity });
+  await assert.rejects(waitForArtifact(never, MAC), /finished without frogg-next-rs-macos-arm64/);
+  assert.equal(never.restarts.length, MAX_RESTARTS);
+
+  const broken = fakeRun({ works: 2, job: { ...dropped, runner_name: "x", steps: [{}] } });
+  await assert.rejects(waitForArtifact(broken, MAC), /finished without/);
+  assert.deepEqual(broken.restarts, []);
 });

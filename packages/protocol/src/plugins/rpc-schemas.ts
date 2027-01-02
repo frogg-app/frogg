@@ -8,6 +8,7 @@ import {
   PluginSessionActionContributionSchema,
   PluginSettingFieldSchema,
   PluginTabSchema,
+  PluginLayoutContributionSchema,
   PluginThemeContributionSchema,
 } from "./manifest.js";
 
@@ -157,6 +158,8 @@ export const PluginContributionSetSchema = z.object({
   settings: z.array(PluginSettingFieldSchema),
   /** Themes for the Rust client; only from plugins granted "ui.contribute". */
   themes: z.array(PluginThemeContributionSchema).optional(),
+  /** Layouts for the Rust client; same capability. */
+  layouts: z.array(PluginLayoutContributionSchema).optional(),
   /** ctx.ui.setBadge values keyed by contribution id (panel/command/sessionAction). */
   badges: z.record(z.string(), z.string()),
   /** ctx.ui.setNotice values: what this plugin wants answered. */

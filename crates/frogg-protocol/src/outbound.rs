@@ -1076,6 +1076,8 @@ pub struct PluginsGetContributionsResponsePayloadContributionsItem {
     pub settings: Vec<PluginsGetContributionsResponsePayloadContributionsItemSettingsItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub themes: Option<Vec<PluginsGetContributionsResponsePayloadContributionsItemThemesItem>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layouts: Option<Vec<PluginsGetContributionsResponsePayloadContributionsItemLayoutsItem>>,
     pub badges: serde_json::Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notices: Option<Vec<PluginsGetContributionsResponsePayloadContributionsItemNoticesItem>>,
@@ -1214,6 +1216,48 @@ pub enum PluginsGetContributionsResponsePayloadContributionsItemThemesItemDensit
     Comfortable,
     #[serde(rename = "airy")]
     Airy,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginsGetContributionsResponsePayloadContributionsItemLayoutsItem {
+    pub id: String,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extends: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nav: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sessions: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub side: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub composer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub surface: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aside: Option<bool>,
+    #[serde(rename = "asidePlace", skip_serializing_if = "Option::is_none")]
+    pub aside_place: Option<String>,
+    #[serde(rename = "columnSearch", skip_serializing_if = "Option::is_none")]
+    pub column_search: Option<bool>,
+    #[serde(rename = "statusInColumn", skip_serializing_if = "Option::is_none")]
+    pub status_in_column: Option<bool>,
+    #[serde(rename = "columnWidth", skip_serializing_if = "Option::is_none")]
+    pub column_width: Option<f64>,
+    #[serde(rename = "railWidth", skip_serializing_if = "Option::is_none")]
+    pub rail_width: Option<f64>,
+    #[serde(rename = "timelineWidth", skip_serializing_if = "Option::is_none")]
+    pub timeline_width: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gutter: Option<f64>,
+    #[serde(rename = "asideWidth", skip_serializing_if = "Option::is_none")]
+    pub aside_width: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2840,6 +2884,8 @@ pub struct HubExecutionAgentUpdatePayloadAgentBackgroundWork {
     pub subagents: f64,
     pub tasks: f64,
     pub agents: f64,
+    #[serde(rename = "tasksSince", skip_serializing_if = "Option::is_none")]
+    pub tasks_since: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -5425,6 +5471,8 @@ pub struct AgentStatusPayloadInfoBackgroundWork {
     pub subagents: f64,
     pub tasks: f64,
     pub agents: f64,
+    #[serde(rename = "tasksSince", skip_serializing_if = "Option::is_none")]
+    pub tasks_since: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -6074,6 +6122,8 @@ pub struct FetchAgentsResponsePayloadEntriesItemAgentBackgroundWork {
     pub subagents: f64,
     pub tasks: f64,
     pub agents: f64,
+    #[serde(rename = "tasksSince", skip_serializing_if = "Option::is_none")]
+    pub tasks_since: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -6822,6 +6872,8 @@ pub struct FetchAgentHistoryResponsePayloadEntriesItemAgentBackgroundWork {
     pub subagents: f64,
     pub tasks: f64,
     pub agents: f64,
+    #[serde(rename = "tasksSince", skip_serializing_if = "Option::is_none")]
+    pub tasks_since: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -8430,6 +8482,8 @@ pub struct ClearAgentAttentionResponsePayloadAgentsItemBackgroundWork {
     pub subagents: f64,
     pub tasks: f64,
     pub agents: f64,
+    #[serde(rename = "tasksSince", skip_serializing_if = "Option::is_none")]
+    pub tasks_since: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -10513,6 +10567,10 @@ pub struct WorkspaceArchiveListResponsePayloadEntriesItem {
     pub has_snapshot: bool,
     pub merged: bool,
     pub eligible: bool,
+    #[serde(rename = "projectName", skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+    #[serde(rename = "lastActivityAt", skip_serializing_if = "Option::is_none")]
+    pub last_activity_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -14021,6 +14079,8 @@ pub struct ProviderAccountListResponsePayloadAccountsItem {
     pub authenticated: bool,
     #[serde(rename = "isActive")]
     pub is_active: bool,
+    #[serde(rename = "authKind", skip_serializing_if = "Option::is_none")]
+    pub auth_kind: Option<String>,
     #[serde(rename = "allowedModels", skip_serializing_if = "Option::is_none")]
     pub allowed_models: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -14121,6 +14181,8 @@ pub struct ProviderAccountCreateResponsePayloadAccountsItem {
     pub authenticated: bool,
     #[serde(rename = "isActive")]
     pub is_active: bool,
+    #[serde(rename = "authKind", skip_serializing_if = "Option::is_none")]
+    pub auth_kind: Option<String>,
     #[serde(rename = "allowedModels", skip_serializing_if = "Option::is_none")]
     pub allowed_models: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -14221,6 +14283,8 @@ pub struct ProviderAccountDeleteResponsePayloadAccountsItem {
     pub authenticated: bool,
     #[serde(rename = "isActive")]
     pub is_active: bool,
+    #[serde(rename = "authKind", skip_serializing_if = "Option::is_none")]
+    pub auth_kind: Option<String>,
     #[serde(rename = "allowedModels", skip_serializing_if = "Option::is_none")]
     pub allowed_models: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -14321,6 +14385,8 @@ pub struct ProviderAccountSetActiveResponsePayloadAccountsItem {
     pub authenticated: bool,
     #[serde(rename = "isActive")]
     pub is_active: bool,
+    #[serde(rename = "authKind", skip_serializing_if = "Option::is_none")]
+    pub auth_kind: Option<String>,
     #[serde(rename = "allowedModels", skip_serializing_if = "Option::is_none")]
     pub allowed_models: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -14422,6 +14488,8 @@ pub struct ProviderAccountRenameResponsePayloadAccountsItem {
     pub authenticated: bool,
     #[serde(rename = "isActive")]
     pub is_active: bool,
+    #[serde(rename = "authKind", skip_serializing_if = "Option::is_none")]
+    pub auth_kind: Option<String>,
     #[serde(rename = "allowedModels", skip_serializing_if = "Option::is_none")]
     pub allowed_models: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -14522,6 +14590,8 @@ pub struct ProviderAccountSetEnabledResponsePayloadAccountsItem {
     pub authenticated: bool,
     #[serde(rename = "isActive")]
     pub is_active: bool,
+    #[serde(rename = "authKind", skip_serializing_if = "Option::is_none")]
+    pub auth_kind: Option<String>,
     #[serde(rename = "allowedModels", skip_serializing_if = "Option::is_none")]
     pub allowed_models: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -14623,6 +14693,8 @@ pub struct ProviderAccountSignOutResponsePayloadAccountsItem {
     pub authenticated: bool,
     #[serde(rename = "isActive")]
     pub is_active: bool,
+    #[serde(rename = "authKind", skip_serializing_if = "Option::is_none")]
+    pub auth_kind: Option<String>,
     #[serde(rename = "allowedModels", skip_serializing_if = "Option::is_none")]
     pub allowed_models: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -14736,6 +14808,8 @@ pub struct ProviderAccountImportResponsePayloadAccountsItem {
     pub authenticated: bool,
     #[serde(rename = "isActive")]
     pub is_active: bool,
+    #[serde(rename = "authKind", skip_serializing_if = "Option::is_none")]
+    pub auth_kind: Option<String>,
     #[serde(rename = "allowedModels", skip_serializing_if = "Option::is_none")]
     pub allowed_models: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -14836,6 +14910,8 @@ pub struct ProviderAccountSetAllowedModelsResponsePayloadAccountsItem {
     pub authenticated: bool,
     #[serde(rename = "isActive")]
     pub is_active: bool,
+    #[serde(rename = "authKind", skip_serializing_if = "Option::is_none")]
+    pub auth_kind: Option<String>,
     #[serde(rename = "allowedModels", skip_serializing_if = "Option::is_none")]
     pub allowed_models: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -14937,6 +15013,8 @@ pub struct ProviderAccountSetPreferencesResponsePayloadAccountsItem {
     pub authenticated: bool,
     #[serde(rename = "isActive")]
     pub is_active: bool,
+    #[serde(rename = "authKind", skip_serializing_if = "Option::is_none")]
+    pub auth_kind: Option<String>,
     #[serde(rename = "allowedModels", skip_serializing_if = "Option::is_none")]
     pub allowed_models: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]

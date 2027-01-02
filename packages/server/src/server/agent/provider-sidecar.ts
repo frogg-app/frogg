@@ -20,7 +20,7 @@
  *   history.load    { handle }                                -> { items }
  * Notifications from the sidecar:
  *   session.event   { agentId, event }   every AgentStreamEvent of the session, and
- *                                        { type: "background_tasks", count }
+ *                                        { type: "background_tasks", count, since }
  */
 import type { SkillLaunchPolicy } from "../skills/catalog.js";
 import { createInterface } from "node:readline";
@@ -358,8 +358,8 @@ export async function runProviderSidecar(
       notify("session.event", { agentId, event });
     });
     // For the daemon only, so not an event of the session: it keeps the agent working.
-    session.watchBackgroundTasks?.((count) => {
-      notify("session.event", { agentId, event: { type: "background_tasks", count } });
+    session.watchBackgroundTasks?.((count, since) => {
+      notify("session.event", { agentId, event: { type: "background_tasks", count, since } });
     });
     sessions.set(agentId, open);
     return { persistence: session.describePersistence() };

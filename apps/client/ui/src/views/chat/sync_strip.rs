@@ -93,6 +93,11 @@ pub fn SyncStrip(host: String, tl: Timeline, agent_id: String) -> impl IntoView 
         let next = now.get();
         epoch.update_value(|e| *e += 1);
         let mine = epoch.get_value();
+        // The page says it at its top. This is no "up to date" yet: that comes with the return.
+        if crate::state::guest_gone::gone().is_some() {
+            shown.set(None);
+            return;
+        }
         let show = move || {
             if let Some(s) = next {
                 if s.cut_off() {

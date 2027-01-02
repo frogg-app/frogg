@@ -66,7 +66,7 @@ export interface MakeOptions {
 }
 
 /** Connects again after a network error, not after an answer. */
-async function open(url: string, signal?: AbortSignal): Promise<Response> {
+export async function open(url: string, signal?: AbortSignal): Promise<Response> {
   // Node's 250 ms per address is too short for far-away servers.
   net.setDefaultAutoSelectFamilyAttemptTimeout(3000);
   for (let left = 2; ; left--) {

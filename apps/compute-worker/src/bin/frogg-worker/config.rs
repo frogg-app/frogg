@@ -13,6 +13,10 @@ pub struct Config {
     pub idle_minutes: u64,
     /// Pause when everything else on the PC uses more than this much CPU.
     pub busy_cpu_percent: u8,
+    /// Start nothing while more than this much of the PC's memory is in use. 100 is never.
+    pub busy_memory_percent: u8,
+    /// The same for the graphics card.
+    pub busy_gpu_percent: u8,
     pub idle_browsers: u8,
     pub in_use_browsers: u8,
     pub sandbox_memory_mb: u32,
@@ -25,6 +29,11 @@ pub struct Config {
     pub accept_ci: bool,
     /// Most disk space for tools kept between builds and CI jobs.
     pub pack_cache_mb: u64,
+    /// Run every job on this PC itself instead of in the sandbox. Much faster, and nothing then
+    /// keeps a job from what its owner can read and change. Off unless the owner turns it on.
+    pub no_sandbox: bool,
+    /// Get newer Frogg Workers from Frogg's releases and start them, without being asked.
+    pub auto_update: bool,
 }
 
 impl Default for Config {
@@ -35,6 +44,8 @@ impl Default for Config {
             in_use_cpu_percent: 50,
             idle_minutes: 10,
             busy_cpu_percent: 50,
+            busy_memory_percent: 80,
+            busy_gpu_percent: 50,
             idle_browsers: 4,
             in_use_browsers: 2,
             sandbox_memory_mb: 6144,
@@ -43,6 +54,8 @@ impl Default for Config {
             accept_builds: false,
             accept_ci: false,
             pack_cache_mb: 6000,
+            no_sandbox: false,
+            auto_update: true,
         }
     }
 }
@@ -59,6 +72,8 @@ impl Config {
             "inUseCpuPercent" => self.in_use_cpu_percent = within(10, 100) as u8,
             "idleCpuPercent" => self.idle_cpu_percent = within(10, 100) as u8,
             "busyCpuPercent" => self.busy_cpu_percent = within(10, 100) as u8,
+            "busyMemoryPercent" => self.busy_memory_percent = within(10, 100) as u8,
+            "busyGpuPercent" => self.busy_gpu_percent = within(10, 100) as u8,
             "idleMinutes" => self.idle_minutes = within(1, 120).into(),
             "inUseBrowsers" => self.in_use_browsers = within(0, 16) as u8,
             "idleBrowsers" => self.idle_browsers = within(0, 16) as u8,
@@ -66,6 +81,7 @@ impl Config {
             "packCacheMb" => self.pack_cache_mb = within(1000, 100_000).into(),
             "keepWarmMinutes" => self.keep_warm_minutes = within(1, 120).into(),
             "runOnBattery" => self.run_on_battery = value != 0,
+            "autoUpdate" => self.auto_update = value != 0,
             _ => return false,
         }
         true
@@ -106,6 +122,13 @@ pub fn dir() -> PathBuf {
     PathBuf::from(std::env::var_os(var).unwrap_or_default()).join(name)
 }
 
+/// `set:inUseCpuPercent:50`, from the settings page.
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+pub fn setting(message: &str) -> Option<(&str, u32)> {
+    let (key, n) = message.strip_prefix("set:")?.split_once(':')?;
+    Some((key, n.parse().ok()?))
+}
+
 pub fn load() -> io::Result<Config> {
     match fs::read_to_string(dir().join("settings.json")) {
         Ok(t) => {
@@ -137,12 +160,15 @@ mod tests {
         assert!(before.get("link").is_none());
         assert!(c.set("inUseCpuPercent", 500) && c.in_use_cpu_percent == 100);
         assert!(c.set("runOnBattery", 1) && c.run_on_battery);
-        for key in ["link", "acceptBuilds", "acceptCi", "nope"] {
+        assert_eq!(before["noSandbox"], false);
+        for key in ["link", "acceptBuilds", "acceptCi", "noSandbox", "nope"] {
             assert!(!c.set(key, 1));
         }
         assert_eq!(c.link, "secret");
         for key in [
             "busyCpuPercent",
+            "busyMemoryPercent",
+            "busyGpuPercent",
             "idleMinutes",
             "inUseBrowsers",
             "idleBrowsers",
@@ -150,7 +176,7 @@ mod tests {
             assert!(before.get(key).is_some() && c.set(key, 7));
             assert_eq!(
                 c.shown(0)[key],
-                if key == "busyCpuPercent" { 10 } else { 7 }
+                if key.starts_with("busy") { 10 } else { 7 }
             );
         }
     }

@@ -8,11 +8,11 @@ use crate::{
     say,
 };
 use compute_worker::{
-    frame::{Frame, Kind, BUILDS, CI, USAGE},
+    frame::{Frame, Kind, BUILDS, CI, UPDATE, USAGE},
     keys,
     link::{Link, Writer},
     outbox::Outbox,
-    ws,
+    pairing, ws,
 };
 use std::{
     collections::HashSet,
@@ -70,6 +70,8 @@ pub struct App {
     stage: Mutex<Stage>,
     /// The latest look at the PC.
     now: Mutex<pc::Snapshot>,
+    /// Percent of memory and graphics card in use, from `watch_usage`.
+    load: Mutex<(Option<u8>, Option<u8>)>,
     pub verdict: Mutex<Verdict>,
     /// The hub knows about builds. An older one would hang up on a message it doesn't know.
     hub_builds: AtomicBool,
@@ -84,6 +86,7 @@ pub struct App {
     halt: AtomicBool,
     /// Outside `job`, so a hung sandbox can't delay stopping it.
     stopper: Mutex<Option<Arc<AtomicBool>>>,
+    joining: Mutex<Joining>,
 }
 
 fn capital(s: &str) -> String {
@@ -118,6 +121,49 @@ fn connect(address: &str) -> io::Result<TcpStream> {
     Err(last)
 }
 
+/// What this PC says about itself.
+fn about(no_sandbox: bool) -> serde_json::Value {
+    serde_json::json!({
+        "name": pc_name(), "os": std::env::consts::OS, "version": env!("CARGO_PKG_VERSION"),
+        "arch": std::env::consts::ARCH, "features": [CI, USAGE, UPDATE],
+        // Frogg shows it, so nobody sends a job here thinking it is contained.
+        "unsandboxed": no_sandbox,
+    })
+}
+
+/// Pairs with the host at `address` by a code its owner made in Frogg, and gives the link that says the
+/// same. The host has let this PC in by then.
+pub fn join(address: &str, code: &str, keys: &keys::Keys, no_sandbox: bool) -> io::Result<String> {
+    let code = pairing::tidy(code)
+        .ok_or_else(|| io::Error::other("The code has 8 letters and digits, such as K7QF-2M9P."))?;
+    let about = about(no_sandbox).to_string();
+    let mut failed = None;
+    for a in pairing::addresses(address) {
+        let done =
+            connect(&a).and_then(|s| pairing::join(s, &code, &keys.public, about.as_bytes()));
+        match done {
+            Ok(hub) => return Ok(keys::make_link(&a, &hub)),
+            // The right host, the wrong code: no other address would do better.
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Err(e),
+            Err(e) => {
+                say!("pairing at {a}: {e}");
+                failed.get_or_insert(e);
+            }
+        }
+    }
+    Err(match failed {
+        Some(e) => io::Error::other(format!("Couldn't pair with {}: {e}", address.trim())),
+        None => io::Error::other("That isn't an address. Type it as Frogg shows it."),
+    })
+}
+
+/// How pairing from the status window goes.
+#[derive(Default)]
+struct Joining {
+    busy: bool,
+    problem: Option<String>,
+}
+
 impl App {
     pub fn new(config: Config, keys: keys::Keys, runtime: PathBuf) -> Self {
         Self {
@@ -135,6 +181,7 @@ impl App {
             link: Mutex::new(None),
             stage: Mutex::new(Stage::Offline),
             now: Mutex::default(),
+            load: Mutex::default(),
             verdict: Mutex::new(Verdict::Pause("starting")),
             hub_builds: AtomicBool::new(false),
             hub_ci: AtomicBool::new(false),
@@ -144,7 +191,18 @@ impl App {
             owner_paused: AtomicBool::new(false),
             halt: AtomicBool::new(true),
             stopper: Mutex::new(None),
+            joining: Mutex::default(),
         }
+    }
+
+    /// A job runs, or one is starting.
+    #[cfg(target_os = "linux")]
+    pub fn runtime(&self) -> &std::path::Path {
+        &self.runtime
+    }
+
+    pub fn busy(&self) -> bool {
+        self.job.try_lock().map_or(true, |j| j.active())
     }
 
     pub fn paired(&self) -> bool {
@@ -201,9 +259,22 @@ impl App {
             }
             Stage::Approved => {}
         }
-        if let Some((title, detail)) = feature::read().problem() {
+        let bare = self.config.lock().unwrap().no_sandbox;
+        if let Some((title, detail)) = feature::read().problem().filter(|_| !bare) {
             return (Look::Attention, title, detail);
         }
+        let (look, title, detail) = self.working();
+        // Said wherever the state is, so that it can't be forgotten.
+        let detail = if bare {
+            detail + ", no sandbox"
+        } else {
+            detail
+        };
+        (look, title, detail)
+    }
+
+    /// The state of a PC that may run jobs.
+    fn working(&self) -> (Look, &'static str, String) {
         // Busy starting the sandbox when locked.
         let (jobs, build) = self
             .job
@@ -244,7 +315,7 @@ impl App {
     }
 
     /// Everything the status window shows.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     pub fn view(&self) -> serde_json::Value {
         let (look, title, detail) = self.state();
         let config = self.config.lock().unwrap().clone();
@@ -253,21 +324,24 @@ impl App {
             Verdict::Run { cpu, browsers, .. } => (cpu, browsers),
             Verdict::Pause(_) => (0, 0),
         };
+        let joining = self.joining.lock().unwrap();
         let host = self.hub.lock().unwrap().as_ref().map(|h| h.0.clone());
         serde_json::json!({
             "look": format!("{look:?}").to_lowercase(), "title": title, "detail": detail,
             "waiting": self.paired() && *self.stage.lock().unwrap() == Stage::Waiting,
             "paired": self.paired(), "paused": self.paused(), "name": pc_name(), "code": self.code(),
+            "joining": joining.busy, "joinProblem": joining.problem,
             "host": host, "cpu": now.cpu.round(), "worker": now.sandbox_cpu.map(f64::round),
             "limit": limit, "jobs": self.job.try_lock().ok().map(|j| j.streams.len()), "most": most,
             "builds": config.accept_builds, "ci": config.accept_ci,
-            "ciJob": self.ci.lock().unwrap().clone(), "turnOn": feature::read().can_turn_on(),
+            "ciJob": self.ci.lock().unwrap().clone(),
+            "turnOn": cfg!(windows) && !config.no_sandbox && feature::read().can_turn_on(),
             "settings": config.shown(pc::memory_mb()), "activity": crate::log::recent(),
         })
     }
 
     /// Changes one setting, from the status window.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     pub fn set(&self, key: &str, value: u32) -> io::Result<()> {
         let mut config = self.config.lock().unwrap();
         let mut new = config.clone();
@@ -279,8 +353,15 @@ impl App {
         Ok(())
     }
 
+    /// Whether it takes build and CI jobs.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn takes(&self) -> (bool, bool) {
+        let config = self.config.lock().unwrap();
+        (config.accept_builds, config.accept_ci)
+    }
+
     /// Turns build jobs on or off, from the status window.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     pub fn toggle_builds(&self) -> io::Result<()> {
         let mut config = self.config.lock().unwrap();
         config.accept_builds = !config.accept_builds;
@@ -293,7 +374,7 @@ impl App {
     }
 
     /// Turns CI jobs on or off, from the status window.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     pub fn toggle_ci(&self) -> io::Result<()> {
         let mut config = self.config.lock().unwrap();
         config.accept_ci = !config.accept_ci;
@@ -301,6 +382,19 @@ impl App {
         say!(
             "CI jobs turned {}",
             if config.accept_ci { "on" } else { "off" }
+        );
+        Ok(())
+    }
+
+    /// Turns the sandbox off or on again, from the status window. `watch_pc` ends what runs the old way.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn toggle_sandbox(&self) -> io::Result<()> {
+        let mut config = self.config.lock().unwrap();
+        config.no_sandbox = !config.no_sandbox;
+        config::save(&config)?;
+        say!(
+            "the sandbox was turned {}",
+            if config.no_sandbox { "OFF" } else { "on" }
         );
         Ok(())
     }
@@ -319,6 +413,39 @@ impl App {
             w.close();
         }
         Ok(true)
+    }
+
+    /// Pairs from the status window: a link, or an address and a code with a space between. The window
+    /// hears how it went from [`view`](Self::view).
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+    pub fn pair_typed(self: &Arc<Self>, typed: &str) {
+        let mut now = self.joining.lock().unwrap();
+        if now.busy {
+            return;
+        }
+        *now = Joining {
+            busy: true,
+            problem: None,
+        };
+        drop(now);
+        let (app, typed) = (self.clone(), typed.trim().to_owned());
+        std::thread::spawn(move || {
+            let link = match typed.split_once(char::is_whitespace) {
+                Some((address, code)) => {
+                    let no_sandbox = app.config.lock().unwrap().no_sandbox;
+                    join(address, code, &app.keys, no_sandbox)
+                }
+                None => Ok(typed),
+            };
+            let done = link.and_then(|l| match app.pair(&l)? {
+                true => Ok(say!("paired")),
+                false => Err(io::Error::other("Type the code from Frogg too.")),
+            });
+            *app.joining.lock().unwrap() = Joining {
+                busy: false,
+                problem: done.err().map(|e| e.to_string()),
+            };
+        });
     }
 
     /// Picks up edits to settings.json. The link only changes by pairing.
@@ -383,12 +510,13 @@ impl App {
     fn serve(self: &Arc<Self>, mut link: Link) -> io::Result<()> {
         self.stage(Stage::Waiting);
         say!("connected to Frogg, waiting for approval");
-        let hello = serde_json::json!({
-            "name": pc_name(), "os": std::env::consts::OS, "version": env!("CARGO_PKG_VERSION"),
-            "arch": std::env::consts::ARCH, "features": [CI, USAGE],
-            "playwright": compute_worker::playwright::versions(&self.runtime)
-                .into_iter().map(|(v, _)| v).collect::<Vec<_>>(),
-        });
+        let no_sandbox = self.config.lock().unwrap().no_sandbox;
+        let mut hello = about(no_sandbox);
+        hello["playwright"] = compute_worker::playwright::versions(&self.runtime)
+            .into_iter()
+            .map(|(v, _)| v)
+            .collect::<Vec<_>>()
+            .into();
         link.writer
             .send(&Frame::new(Kind::Hello, 0, hello.to_string()))?;
         let mut approved = false;
@@ -411,6 +539,7 @@ impl App {
                     self.stage(Stage::Declined);
                     return Err(io::Error::other("this PC was declined or removed in Frogg"));
                 }
+                Kind::Update if approved => crate::update::look_now(),
                 Kind::Open if approved => {
                     if let Err(e) = self.open(f.stream) {
                         say!("refused a browser job: {e}");
@@ -495,8 +624,15 @@ impl App {
     /// Does nothing when it already runs.
     pub fn start_sandbox(self: &Arc<Self>, job: &mut Job, cpu: u8) -> io::Result<()> {
         if job.sandbox.is_none() {
-            say!("starting the sandbox");
             let config = self.config.lock().unwrap().clone();
+            say!(
+                "starting {}",
+                if config.no_sandbox {
+                    "without a sandbox"
+                } else {
+                    "the sandbox"
+                }
+            );
             let packs = (config.accept_builds || config.accept_ci).then(builds::packs_dir);
             if let Some(p) = &packs {
                 fs::create_dir_all(p)?;
@@ -506,22 +642,29 @@ impl App {
                 packs.as_deref(),
                 &config::dir(),
                 config.sandbox_memory(pc::memory_mb()),
+                cpu,
+                config.no_sandbox,
                 &self.halt,
             )?;
             let broken = s.broken();
             job.project = None;
             *self.stopper.lock().unwrap() = Some(s.stopper());
-            let sent = s.push(Frame::new(Kind::Cpu, 0, [cpu]));
+            let sent = s.limit_cpu(cpu);
             job.sandbox = Some(s);
             sent?;
             let app = self.clone();
             std::thread::spawn(move || {
+                let mut repeats = 0;
                 loop {
                     let f = match from.recv() {
                         Ok(f) => f,
                         // Also when the sandbox was stopped, which nobody asks about then.
                         Err(e) => return broken.set(&format!("reading from it: {e}")),
                     };
+                    if from.repeats() != repeats {
+                        repeats = from.repeats();
+                        say!("sandbox channel: {repeats} messages written again so far");
+                    }
                     match f.kind {
                         Kind::Data => app.reply(&f),
                         Kind::Net if app.may_connect() => app.reply(&f),
@@ -621,18 +764,24 @@ impl App {
         job.sandbox.take().map(|s| s.stop(&config::dir())).is_some()
     }
 
-    /// Tells the hub how busy this PC is. Apart from `watch_pc`, which must not wait for Windows'
+    /// Measures how busy this PC is, for `watch_pc` and for the hub. Apart from `watch_pc`, which must not wait for Windows'
     /// performance counters.
     pub fn watch_usage(&self) {
         let mut meter = crate::usage::Meter::default();
         loop {
             std::thread::sleep(Duration::from_secs(5));
-            // Off until an approving hub asks for it, and again once the link is lost.
-            if self.link.lock().unwrap().is_none() || !self.hub_usage.load(Ordering::Relaxed) {
+            // No work comes without a link.
+            if self.link.lock().unwrap().is_none() {
                 continue;
             }
             let cpu = self.now.lock().unwrap().cpu;
-            let now = serde_json::to_vec(&meter.read(cpu)).unwrap_or_default();
+            let usage = meter.read(cpu);
+            *self.load.lock().unwrap() = (usage.memory_percent(), usage.gpu);
+            // Off until an approving hub asks for it, and again once the link is lost.
+            if !self.hub_usage.load(Ordering::Relaxed) {
+                continue;
+            }
+            let now = serde_json::to_vec(&usage).unwrap_or_default();
             self.reply(&Frame::new(Kind::Usage, 0, now));
         }
     }
@@ -640,6 +789,7 @@ impl App {
     pub fn watch_pc(&self) {
         let (mut monitor, mut policy) = (pc::Monitor::default(), Policy::default());
         let (mut told_cpu, mut told) = (0, (false, false));
+        let mut bare = self.config.lock().unwrap().no_sandbox;
         monitor.read();
         for tick in 0u64.. {
             std::thread::sleep(Duration::from_secs(1));
@@ -647,12 +797,23 @@ impl App {
                 self.reload_settings();
             }
             let config = self.config.lock().unwrap().clone();
-            let now = monitor.read();
+            let mut now = monitor.read();
+            (now.memory, now.gpu) = *self.load.lock().unwrap();
+            // Locked while a job starts.
+            now.working = self.job.try_lock().map_or(true, |j| j.sandbox.is_some());
             *self.now.lock().unwrap() = now;
             let mut verdict =
                 policy.decide(&config, &now, self.owner_paused.load(Ordering::Relaxed));
-            if feature::read() != feature::Feature::On {
-                verdict = Verdict::Pause("Windows Sandbox is off");
+            if !config.no_sandbox && feature::read() != feature::Feature::On {
+                verdict = Verdict::Pause(feature::OFF);
+            }
+            if config.no_sandbox != bare {
+                bare = config.no_sandbox;
+                // Nothing goes on the old way, and Frogg hears which way it is now.
+                self.stop_sandbox("the sandbox setting changed on this PC");
+                if let Some(w) = self.link.lock().unwrap().take() {
+                    w.close();
+                }
             }
             let changed =
                 std::mem::replace(&mut *self.verdict.lock().unwrap(), verdict.clone()) != verdict;
@@ -694,9 +855,14 @@ impl App {
                         }
                         if told_cpu != cpu {
                             told_cpu = cpu;
-                            let _ = s.push(Frame::new(Kind::Cpu, 0, [cpu]));
+                            if let Err(e) = s.limit_cpu(cpu) {
+                                say!("could not set the CPU limit: {e}");
+                            }
                         }
-                        if let Some(said) = s.ended() {
+                        if s.bare() != config.no_sandbox {
+                            // One that was still starting when the setting changed.
+                            stop = Some("the sandbox setting changed on this PC".into());
+                        } else if let Some(said) = s.ended() {
                             stop = Some(format!("the sandbox failed: {said}"));
                         } else if policy.over_limit(&now, cpu) {
                             stop = Some("a job went over the CPU limit".into());

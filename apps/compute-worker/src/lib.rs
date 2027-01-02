@@ -7,6 +7,10 @@
 //!
 //! CI jobs come from the hub's local API and go the same way. Only they get a network: a proxy in the
 //! guest passes connections to the hub (`net`), which makes them.
+/// Set for a guest that runs on the PC itself, because its owner turned the sandbox off. It then waits
+/// for `go` on its input before it starts anything, and leaves the PC's own settings alone.
+pub const HOST: &str = "FROGG_WORKER_HOST";
+
 pub mod builds;
 pub mod frame;
 pub mod keys;
@@ -14,6 +18,7 @@ pub mod link;
 pub mod net;
 pub mod outbox;
 pub mod pack;
+pub mod pairing;
 pub mod playwright;
 pub mod ring;
 pub mod runs;

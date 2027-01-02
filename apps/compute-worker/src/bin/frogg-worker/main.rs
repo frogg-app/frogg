@@ -9,13 +9,20 @@ mod config;
 mod feature;
 #[cfg(windows)]
 mod flyout;
+#[cfg(any(windows, target_os = "linux"))]
+mod icon;
+#[cfg(target_os = "linux")]
+mod indicator;
 mod log;
+#[cfg(target_os = "linux")]
+mod panel;
 mod pc;
 mod policy;
 mod sandbox;
 #[cfg_attr(windows, path = "tray.rs")]
 #[cfg_attr(not(windows), path = "console.rs")]
 mod ui;
+mod update;
 mod usage;
 
 use app::App;
@@ -42,14 +49,23 @@ fn main() {
     }
 }
 
-/// `--pair <link>` or a bare link: that link. `--quit`: [`QUIT`]. Anything else asks for nothing.
+/// Done here and not by the worker that runs, so that whoever typed the code hears what was wrong.
+fn pair_with_code(address: &str, code: &str) -> io::Result<String> {
+    let keys = keys::load_or_create(&config::dir().join("worker.key"))?;
+    app::join(address, code, &keys, config::load()?.no_sandbox)
+}
+
+/// `--pair <link>` or a bare link: that link. `--pair <address> <code>`: the link they stand for. `--quit`: [`QUIT`]. Anything else asks for nothing.
 fn asked(args: impl Iterator<Item = String>) -> io::Result<Option<String>> {
     let mut args = args.peekable();
     match args.next().as_deref() {
         Some("--quit") => Ok(Some(QUIT.into())),
-        Some("--pair") => match args.next().filter(|l| keys::parse_link(l).is_some()) {
-            Some(link) => Ok(Some(link)),
-            None => Err(io::Error::other("That isn't a Frogg Worker pairing link.")),
+        Some("--pair") => match (args.next(), args.next()) {
+            (Some(link), None) if keys::parse_link(&link).is_some() => Ok(Some(link)),
+            (Some(address), Some(code)) => pair_with_code(&address, &code).map(Some),
+            _ => Err(io::Error::other(
+                "Give the address and the code that Frogg shows, or a whole pairing link.",
+            )),
         },
         Some(a) if keys::parse_link(a).is_some() => Ok(Some(a.into())),
         _ => Ok(None),
@@ -74,18 +90,9 @@ fn hand_over(dir: &Path, request: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn number(version: &str) -> Option<[u32; 3]> {
-    let parts: Vec<u32> = version
-        .trim()
-        .split('.')
-        .map(|n| n.parse().ok())
-        .collect::<Option<_>>()?;
-    parts.try_into().ok()
-}
-
 /// What a start does while `running` is at work, by its version. `None` is a worker from before 0.8.1.
 fn replaces(mine: &str, running: Option<&str>) -> Ordering {
-    number(mine).cmp(&running.and_then(number))
+    update::number(mine).cmp(&running.and_then(update::number))
 }
 
 /// Has an older worker quit, which ends its jobs, and waits until it is gone.
@@ -124,9 +131,15 @@ fn take_requests(app: &App, dir: &Path) {
 }
 
 fn run() -> io::Result<()> {
+    #[cfg(not(windows))]
+    if let Some(done) = ui::command() {
+        return done;
+    }
     let dir = config::dir();
     fs::create_dir_all(&dir)?;
     log::open(&dir);
+    #[cfg(unix)]
+    update::forward(&dir);
     let request = asked(std::env::args().skip(1))?;
     if !ui::only_one() {
         let running = fs::read_to_string(dir.join(RUNNING)).ok();
@@ -161,6 +174,7 @@ fn run() -> io::Result<()> {
         ));
     }
     sandbox::clean_up(&dir);
+    update::clean_up(&dir);
     #[cfg(windows)]
     unsafe {
         windows_sys::Win32::Media::timeBeginPeriod(1)
@@ -183,6 +197,8 @@ fn run() -> io::Result<()> {
     let a = app.clone();
     std::thread::spawn(move || a.run_network());
     let a = app.clone();
+    std::thread::spawn(move || update::watch(&a));
+    let a = app.clone();
     std::thread::spawn(move || take_requests(&a, &dir));
     ui::run(app)
 }
@@ -202,6 +218,8 @@ mod tests {
         assert_eq!(ask(&[]).unwrap(), None);
         assert!(ask(&["--pair", "http://x"]).is_err());
         assert!(ask(&["--pair"]).is_err());
+        assert!(ask(&["--pair", "not an address", "K7QF-2M9P"]).is_err());
+        assert!(ask(&["--pair", "10.0.0.2", "short"]).is_err());
     }
 
     #[test]
@@ -210,7 +228,7 @@ mod tests {
         assert!(replaces("0.10.0", Some("0.9.9\n")).is_gt());
         assert!(replaces("0.8.1", Some("0.8.1")).is_eq());
         assert!(replaces("0.8.1", Some("0.8.2")).is_lt());
-        assert!(number(env!("CARGO_PKG_VERSION")).is_some());
+        assert!(update::number(env!("CARGO_PKG_VERSION")).is_some());
     }
 
     #[test]

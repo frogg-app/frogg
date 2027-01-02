@@ -22,14 +22,14 @@ fn noise(e: snow::Error) -> io::Error {
     )
 }
 
-fn send_raw(s: &mut TcpStream, b: &[u8]) -> io::Result<()> {
+pub(crate) fn send_raw(s: &mut TcpStream, b: &[u8]) -> io::Result<()> {
     let mut out = Vec::with_capacity(2 + b.len());
     out.extend_from_slice(&(b.len() as u16).to_be_bytes());
     out.extend_from_slice(b);
     s.write_all(&out)
 }
 
-fn recv_raw(s: &mut TcpStream) -> io::Result<Vec<u8>> {
+pub(crate) fn recv_raw(s: &mut TcpStream) -> io::Result<Vec<u8>> {
     let mut n = [0; 2];
     s.read_exact(&mut n)?;
     let mut b = vec![0; u16::from_be_bytes(n) as usize];

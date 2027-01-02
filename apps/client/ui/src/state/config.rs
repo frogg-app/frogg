@@ -90,6 +90,22 @@ pub async fn settled_snapshot(client: &DaemonClient) -> Answer {
     }
 }
 
+/// Whether a providers snapshot has this provider on and its CLI on the host. Nothing is ruled out
+/// before the snapshot has been read.
+pub fn on_host(snapshot: Option<&Value>, provider: &str) -> bool {
+    let Some(entries) = snapshot.and_then(|s| s["entries"].as_array()) else {
+        return true;
+    };
+    entries
+        .iter()
+        .any(|e| e["provider"] == provider && entry_on_host(e))
+}
+
+/// [`on_host`] for one entry of the snapshot.
+pub fn entry_on_host(entry: &Value) -> bool {
+    entry["enabled"] != false && entry["status"] != "unavailable"
+}
+
 /// The active host's client, or the error a page shows when there is none.
 pub fn need() -> Result<DaemonClient, String> {
     super::get()
@@ -99,6 +115,16 @@ pub fn need() -> Result<DaemonClient, String> {
         .ok_or_else(|| "Host offline. Reconnect first.".to_owned())
 }
 
+/// Features that look after the host and raise toasts about it: not for a sandbox.
+const HOST_CARE: [&str; 6] = [
+    super::branches::FEATURE,
+    super::branches::PROGRESS_FEATURE,
+    super::forgotten::FEATURE,
+    super::processes::FEATURE,
+    super::disk::FEATURE,
+    crate::views::panels::hosts::usage::FEATURE,
+];
+
 /// `server_info.features.<name>` on the active host; None while it is not online. Reactive on
 /// the link; use [`feature_untracked`] in component setup and handlers.
 #[track_caller]
@@ -106,6 +132,9 @@ pub fn feature(name: &str) -> Option<bool> {
     let app = super::get();
     if app.conn.active_link().conn != Conn::Online {
         return None;
+    }
+    if HOST_CARE.contains(&name) && super::guest::on() {
+        return Some(false);
     }
     Some(
         app.conn
@@ -120,6 +149,9 @@ pub fn feature_untracked(name: &str) -> Option<bool> {
     let app = super::get();
     if app.conn.active_link_untracked().conn != Conn::Online {
         return None;
+    }
+    if HOST_CARE.contains(&name) && super::guest::on_untracked() {
+        return Some(false);
     }
     Some(
         app.conn
@@ -259,7 +291,7 @@ impl HostConfig {
             match (cfg, providers) {
                 (Ok(c), Ok(p)) => {
                     this.config.set(c.get("config").cloned());
-                    this.providers.set(Some(p));
+                    this.providers.set(Some(super::guest::limit(p)));
                     this.status.set(status);
                     this.error.set(None);
                 }
@@ -284,7 +316,7 @@ impl HostConfig {
             .await;
             if this.epoch.get_value() == epoch {
                 if let Ok(p) = p {
-                    this.providers.set(Some(p));
+                    this.providers.set(Some(super::guest::limit(p)));
                 }
             }
         });
@@ -296,7 +328,7 @@ impl HostConfig {
         if payload.get("cwd").is_some_and(|c| !c.is_null()) || payload.get("entries").is_none() {
             return;
         }
-        self.providers.set(Some(payload));
+        self.providers.set(Some(super::guest::limit(payload)));
     }
 
     /// A value in the loaded config by JSON pointer (`/relay/enabled`). Reactive.
@@ -577,6 +609,20 @@ pub fn provider_label(id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn providers_the_host_lacks_are_not_on_it() {
+        let snap = json!({ "entries": [
+            { "provider": "claude", "enabled": true, "status": "ready" },
+            { "provider": "codex", "enabled": true, "status": "loading" },
+            { "provider": "cursor", "enabled": true, "status": "unavailable" },
+            { "provider": "omp", "enabled": false, "status": "ready" },
+        ] });
+        let on = |p: &str| on_host(Some(&snap), p);
+        assert!(on("claude") && on("codex"));
+        assert!(!on("cursor") && !on("omp") && !on("amp"));
+        assert!(on_host(None, "cursor") && on_host(Some(&Value::Null), "cursor"));
+    }
 
     #[test]
     fn merges_nested() {

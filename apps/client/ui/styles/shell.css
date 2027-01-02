@@ -24,7 +24,7 @@
 
 /* ---- Side panel (index.tsx s.side) ---- */
 .side {
-  width: 340px;
+  width: var(--side-w, 340px);
   flex: none;
   overflow: hidden;
   display: flex;
@@ -34,7 +34,7 @@
   transition: width calc(var(--dur-medium, 200ms) * var(--motion)) var(--ease);
 }
 .side.tablet {
-  width: 300px;
+  width: min(var(--side-w, 300px), 300px);
 }
 .side.hidden {
   width: 0;
@@ -42,13 +42,13 @@
 }
 .side-in {
   flex: 1;
-  width: 339px;
+  width: calc(var(--side-w, 340px) - var(--bw));
   min-height: 0;
   display: flex;
   flex-direction: column;
 }
 .side.tablet .side-in {
-  width: 299px;
+  width: calc(min(var(--side-w, 300px), 300px) - var(--bw));
 }
 .side.drawer {
   position: absolute;
@@ -59,7 +59,7 @@
   box-shadow: 0 0 24px color-mix(in srgb, var(--shadow) 50%, transparent);
   animation: drawer-in calc(200ms * var(--motion)) var(--ease) both;
 }
-.main > .scrim {
+.drawer-host > .scrim {
   z-index: 4;
 }
 @keyframes drawer-in {

@@ -36,7 +36,7 @@ pub use logo::Logo;
 pub use menu::{Menu, MenuItem};
 pub use menu_list::{Check, ListRow, MenuHead, MenuKeys, MenuList, MenuRow, MenuSep};
 pub use presence::{use_presence, Presence};
-pub use provider_mark::ProviderMark;
+pub use provider_mark::{provider_svg, ProviderMark};
 pub use seg::Seg;
 pub use select::{ModelPicker, Select, SelectOption, ThinkingSwitch};
 pub use shape::Cut;

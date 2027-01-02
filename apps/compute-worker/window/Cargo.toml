@@ -1,0 +1,20 @@
+[package]
+name = "frogg-worker-window"
+version = "0.0.0"
+publish = false
+description = "Frogg Worker's status window on Linux, a program of its own so that the worker needs no GTK"
+edition = "2021"
+license = "Apache-2.0"
+
+# Apart from the worker: its hub is built where there is no GTK.
+[workspace]
+
+[dependencies]
+base64 = "0.22"
+gtk = "0.18"
+wry = { version = "0.57", default-features = false, features = ["os-webview", "x11"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

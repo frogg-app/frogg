@@ -103,6 +103,10 @@ no match, or when the worker pauses for too long, the job runs on the daemon as 
 | In use, low CPU and GPU load             | 50%                            |
 | Fullscreen app, game, high load, battery | Pause; free memory if it lasts |
 
+"High load" is more than 50% CPU by other programs, 80% of memory or 50% of the graphics card, for 10 s. The owner can
+change each. CPU also stops running work. Memory and graphics card only keep new work from starting, since the
+sandbox's own part can't be told apart. A paused PC counts as not free, so CI jobs that choose their runner go to GitHub's.
+
 Memory limits are enforced. CPU limits are set inside the sandbox and checked from outside; a job
 that goes over is stopped. Windows has no dependable GPU percentage limit, so GPU use is
 limited by the number of parallel pages and by pausing. Work drops to low priority as soon as the
@@ -114,10 +118,34 @@ user returns.
   connection. Either side can revoke it.
 - **Browser control counts as code execution.** It can open local files and write downloads, so
   browsers only ever run inside the sandbox.
+- **No sandbox, by the owner's choice (0.8.3).** **Run jobs without the sandbox** in the worker's settings
+  (`noSandbox` in `settings.json`) runs the same helper on the PC itself, as its owner. Only the PC can turn
+  it on, never the daemon. It is off by default, the worker's status says "no sandbox", and Frogg shows it
+  on the computer's row. See [Without the sandbox](#without-the-sandbox).
 - **Log:** the PC keeps a local record of every job, and the tray has **Pause** and **Disconnect**.
-- **Updates:** signed, and never pushed by the daemon.
+- **Updates:** signed, and never pushed by the daemon: the worker gets them itself, see [Releases](#releases).
 - **CI:** no pull request jobs. One-job runner registrations. CI caches and sandboxes are separate
   from agent jobs, so an agent can't tamper with a release build.
+
+### Without the sandbox
+
+Jobs in Windows Sandbox ran several times slower than on the PC itself, so its owner can turn the sandbox off.
+Then:
+
+- Browsers, builds and CI jobs run as the owner. They can read and change all the owner can, and use the PC's
+  network directly. The proxy variables are still set for CI jobs, but nothing makes a job use them, and the
+  PC's own proxy settings are left alone.
+- CI jobs are no longer apart from agent jobs: an agent's job can change the tools kept between jobs, or leave
+  something running. Don't build releases on such a PC unless every agent on the host is trusted.
+- A job object takes the sandbox's place for ending things: all the helper starts is in it, and Windows ends
+  it when the worker stops the helper, quits or crashes. The jobs' folder (`work` in the settings folder) is
+  emptied then, and before each CI job. CPU use is read from that job object.
+- Jobs keep a home and temp folder of their own in `work`, so they don't write to the owner's profile unless
+  they mean to.
+- Changing the setting ends running jobs and reconnects, so that Frogg hears which way it is.
+
+Code: `host` in `src/bin/frogg-worker/sandbox.rs`. Tested on Linux through the development build, which runs
+the same way. **Not yet run on a real Windows PC.**
 
 ## Phases
 
@@ -133,7 +161,7 @@ user returns.
 
 ## What is built
 
-`plugins/workers` (`frogg.workers`): approval popups, the Workers panel (with bars for CPU, graphics card, memory and disk), the download and pairing
+`plugins/workers` (`frogg.workers`): approval popups, the Workers panel (with bars for CPU, graphics card, memory and disk, and a line of the jobs sent in the last 24 hours, `src/history.ts`), the download and pairing
 link, settings, and a `browser_worker` agent tool. It runs the hub below. The popups use `ctx.ui.setNotice`, added
 to the plugin API for this.
 
@@ -174,13 +202,26 @@ Test with `node apps/compute-worker/scripts/browser-test.mjs`, and `addon-test.m
 
 - **Source:** `plugins/workers` here. frogg-plugins holds a pinned commit and a copy of the manifest, which its build
   compares, and runs `plugins/workers/scripts/package.sh`.
-- **The worker isn't in the package**, since hosts refuse plugins over 50 MB. The plugin pins the release's zip by SHA-256
-  and gets it when a person asks. The plugin's own signature covers that pin.
+- **The worker isn't in the package**, since hosts refuse plugins over 50 MB. The plugin reads Frogg Worker's
+  signed feed (see [Releases](#releases)) and gets the current package when a person asks. A new worker needs no
+  new plugin.
 - **Only Linux x64 hosts** can run it. The plugin index can't say so, so the description does, and the plugin's pages do.
+
+## Pairing with a code
+
+Since worker 0.8.8 and plugin 0.9.0. **Get a pairing code** under Install shows this host's address and eight letters and
+digits, such as `K7QF-2M9P`. They are typed in Frogg Worker's window, or `frogg-worker --pair <address> <code>`. The
+code stands for the long link and the approval, since a person made it. The link still works.
+
+- **SPAKE2** (`src/pairing.rs`): the code itself is never sent, and someone listening or in the middle can't find it out
+  afterwards. Each try is one guess in 2^40; a code allows 20, works once and ends after 10 minutes.
+- Both ends then swap their long-term keys, each proved with the code. The worker keeps the same link it would have been given.
+- **Only a person** can make or see one: the plugin refuses agents' tools. As with approvals, that is no hard barrier.
+- **Address without a port:** a name with dots is tried on 443 (a tunnel) and then 6970, others on 6970.
 
 ## Installing from Frogg
 
-The desktop app on Windows has an **Install on this PC** button in the plugin's **Add a computer** panel.
+The desktop app on Windows, and on Linux x64, has an **Install on this PC** button in the plugin's **Add a computer** panel.
 It asks once, then downloads, checks, installs, starts and pairs the worker. The PC still has to be
 approved in Frogg. Browsers and other systems show the download text as before.
 
@@ -191,14 +232,21 @@ The host and its agents are treated as hostile here. What keeps them from runnin
 - **A native dialog asks first.** It names the host's address, and Cancel is the default. Web content
   can't press it. The button is the app's own; it shows only for the plugin id `frogg.workers`, but
   a host can claim that id, so nothing relies on it.
-- **The package comes from Frogg's GitHub release of the app's own version**, at a URL built into the app.
-  It must carry a signature by the key that signs app updates. The signature covers the file name,
-  and that holds the version, so an older or different signed file is refused too.
+- **The package is the one Frogg Worker's feed names**, at addresses built into the app. The feed and the
+  package must each carry a signature by the key that signs app updates, covering their file names, and the
+  package must have the size and SHA-256 the feed gives. A worker older than one this PC has or runs is
+  refused. A PC that never had a worker would take an old feed if GitHub served one, since the app pins no
+  version.
 - **Checked before use:** the package stays in memory until its signature passes. Only
-  `frogg-worker.exe` and `runtime/` are unpacked, and any other path, link or repeated name stops it.
+  `frogg-worker.exe` (on Linux `frogg-worker` and `install.sh`) and `runtime/` are unpacked, and any other path, link or repeated name stops it.
 - **A newer worker is never replaced** by an older one. It is only paired.
-- **No admin.** It goes to `%LOCALAPPDATA%\Programs\Frogg Worker`, a folder only the user, the system and
+- **No admin on Windows.** It goes to `%LOCALAPPDATA%\Programs\Frogg Worker`, a folder only the user, the system and
   administrators can reach. Settings in `%LOCALAPPDATA%\FroggWorker` stay.
+
+On Linux the package goes to a private folder, and the app runs the `install.sh` in it as the person would, so
+both ways end the same: `~/.local/lib/frogg-worker` and a systemd user service. Its `sudo` steps ask through the
+desktop (`pkexec`), one password each, and the app's question names them first. The app shows the code to compare
+in Frogg.
 
 A worker installed this way is asked to quit before it is replaced, and ended if it doesn't. One
 running from another folder is left alone and takes over the new pairing.
@@ -209,14 +257,79 @@ over through a file in the settings folder, which the sandbox can't reach.
 Since 0.8.1 a newer copy takes over from an older one: it asks it to quit, waits until it is gone, and starts with
 Windows in its place if the old one did. Before, it only said "already running", and the old version carried on.
 
-CI builds the package in `worker-package.yml`, in every release scope, and signs it with the app's update
-key. Node, playwright-core, Chromium and ffmpeg are pinned by checksum in
-`.github/actions/package-worker/package.sh`. A new Playwright version means new pins there. The cut
-doesn't wait for the package; until it is on the release, the app says it isn't available yet.
+The app installs the worker the feed names, see [Releases](#releases), not one tied to the app's own version.
+
+## Releases
+
+Frogg Worker is released apart from Frogg, since 0.8.3. Neither needs a release of the other.
+
+- **Version:** the one in `apps/compute-worker/Cargo.toml`. A release is the tag `worker-v<version>`.
+- **Pipeline:** `worker-release.yml`. It runs when that version changes on `frogg-next`, or by hand with
+  `gh workflow run worker-release.yml --ref frogg-next` (a push marked `[skip ci]` needs that). It tests, builds
+  and signs a package per system (`worker-package.yml`), publishes them on the release `worker-v<version>`, then
+  writes the feed. A version that is already released releases nothing; one older than the feed's is refused.
+- **Feed:** `frogg-worker.json` and `frogg-worker.json.sig` on the release `worker-feed`, at a fixed address. It
+  names the current version and, per system (`windows-x64`, ...), the package's file, address, SHA-256, size and
+  signature. `scripts/ci/worker-feed.mjs` writes it. Both it and each package are signed with the key that signs
+  Frogg's updates, under their own file names.
+- **Who reads it, each checking the signature and refusing an older version than it has:**
+  - the worker itself (`src/bin/frogg-worker/update.rs`): every 6 hours it gets a newer version into
+    `versions/<version>` beside its settings and starts it once no job runs; that copy takes over. **Update
+    automatically** in its settings turns this off. **Update** beside a worker in Frogg has it look at once (since 0.8.8).
+    Frogg only says when: what is taken is still only what the feed's key signed, and nothing if its owner turned it off. It uses the system's `curl` and `tar` or `unzip`, and trusts
+    them with nothing.
+  - the desktop app's **Install on this PC** (`worker_install.rs`);
+  - the plugin's Install page (`plugins/workers/src/worker-feed.ts`).
+- **The one tie:** `MIN_WORKER` in the hub. An older worker stays listed with "needs Frogg Worker x or newer" and
+  gets no work. Raise it when the hub drops something older workers need.
+- Neither release is marked "latest", and Frogg's updaters skip tags that aren't `v<version>`.
+- Pushes that only touch the worker no longer cut a Frogg release (`paths-ignore` in `frogg-next.yml`).
+
+Node, playwright-core, Chromium and ffmpeg are pinned by checksum in
+`.github/actions/package-worker/package.sh`. A new Playwright version means new pins there.
+
+Not yet run: the pipeline itself, and a worker updating itself on a real PC. Workers before 0.8.3 don't update
+themselves: install 0.8.3 or newer once, from the app or the plugin's Install page.
 
 Code: `apps/client/src-tauri/src/worker_install.rs` and
 `apps/client/ui/src/views/panels/worker_install.rs`. Missing: a Start menu entry and an uninstaller,
-updates without pressing the button again, macOS and Linux, and a first run on a real PC.
+and macOS.
+
+## Linux
+
+x64, with systemd and control groups v2: Ubuntu 24.04, Debian 12, Fedora and the like. `install.sh` in the package
+installs it for one user, as a systemd user service. `frogg-worker --help` lists its commands.
+
+**Status bar:** an icon (`indicator.rs`, since 0.8.6). It uses StatusNotifierItem over D-Bus, which KDE, Xfce and
+Ubuntu's GNOME show; GNOME elsewhere needs the AppIndicator extension. It appears when a status bar does, and a PC
+without a desktop has none. A click opens the window the Windows worker has, since 0.8.7. GNOME only opens the menu
+at a click, so **Open Frogg Worker** is its first line.
+
+**The window** is a program of its own, `frogg-worker-window` in `runtime` (`apps/compute-worker/window`), so that the
+worker itself needs no GTK or WebKit. It shows the same `window.html`. The worker (`panel.rs`) writes its state to
+it, a line of JSON a second, and reads what was pressed. It needs WebKitGTK 4.1, which the installer offers to add.
+
+- **What a job sees:** Bubblewrap gives it its own processes, users and a network with only loopback. `/usr` and a few
+  named parts of `/etc` are there read-only. The owner's files, `/run`, D-Bus and the screen aren't there at all.
+- **What it can use:** a systemd scope limits CPU, memory and processes from outside, where a job can't undo it. The worker
+  refuses to run jobs when the system doesn't apply those limits. Running out of memory ends the program that did.
+- **The kernel is shared**, which makes this a weaker boundary than Windows Sandbox, a virtual machine. A filter takes away
+  the calls most often used to break out (`bpf`, `io_uring`, `userfaultfd`, new namespaces, mounts) and odd sockets.
+- **Graphics card:** only its render nodes, not those that control the screen.
+- **Disk:** jobs write to `work` in the settings folder, emptied when the sandbox ends. There is no quota: a job can't start
+  with under 10 GB free, and is stopped at 4 GB.
+- **Ubuntu 23.10 and newer** let only listed programs make sandboxes. The installer asks before it adds an AppArmor rule
+  for Bubblewrap, which any other program on the PC can then use too.
+- **Someone at the PC:** GNOME says how long there was no input, elsewhere logind says when the desktop calls itself idle. A
+  PC with nobody signed in to a desktop is idle. Only games that use GameMode count as fullscreen.
+- **Tools:** GitHub's runner, Node and a Rust pack exist for Linux; builds also find what is installed in `/usr`.
+- **Updates:** the worker becomes the new version in the same process, since systemd would end one started beside it. At the
+  next start, the installed one goes on to the newest in `versions`.
+- **No** arm64 package and no way to run without the sandbox yet.
+
+Code: `linux.rs` and `linux_pc.rs` in `src/bin/frogg-worker`, `linux/install.sh`. Tried on 2026-12-31 in a fresh Ubuntu 24.04
+VM: install, pairing, browsers, builds, the limits, and a worker that was killed. **Not yet tried:** a real desktop, a
+graphics card, CI jobs, other distributions.
 
 ## Build jobs
 
@@ -403,6 +516,19 @@ Through a web tunnel, a Windows worker's connection ended after 10 s in which Fr
 read limit for the first messages was cleared on one copy of the socket and stayed on the copy it reads from: on
 Windows each copy has its own. The tests in `ws.rs` keep a connection quiet for longer than the limit, but only fail on
 Windows, where CI doesn't run them. The hub pings every 4 s, so older workers stay connected too.
+
+### Why the sandbox channel got stuck (2026-12-31, changed in worker 0.8.5)
+
+From TUNA's `worker.log`: 27 sandboxes ended with "the other side of the sandbox channel stopped reading", up to several an
+hour under load. Both sides were alive: about 10 of the sandbox's 12 GB were free, and in some cases its jobs kept using 80% CPU
+throughout. Only the channel stood still, for the 120 s after which a side gives up.
+
+- **What the code allowed:** each message and each confirmation was written to the shared folder once. One write that never
+  shows up on the other side stopped the channel for good; opening the file again doesn't help then.
+- **Now:** a side confirms again every second, and writes messages again that weren't confirmed for 3 s. `worker.log` counts them
+  ("messages written again"). Tests in `ring.rs` lose a message and a confirmation; both got stuck before.
+- **Not proven:** that lost writes are what happened on that PC. Windows Sandbox can't run in CI. The count will tell.
+- **Open:** that PC locked up on 2026-12-30 after 17:26 UTC. Its log just stops, and Windows recorded no crash or cause.
 
 ### Offering a worker for CI
 

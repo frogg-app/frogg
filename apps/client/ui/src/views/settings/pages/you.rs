@@ -10,7 +10,7 @@ use crate::theme::themes::{find_theme, is_hex, OVERRIDABLE};
 use crate::theme::{resolve, ThemeChoice};
 use crate::views::settings::kit::*;
 
-fn token_hint(key: &str) -> &'static str {
+pub fn token_hint(key: &str) -> &'static str {
     match key {
         "bg" => "App background",
         "bg2" => "Sidebars and the rail",
@@ -155,34 +155,86 @@ fn SessionListSettings() -> impl IntoView {
     }
 }
 
-/// The active theme's layouts (contract v2). The choice is kept per theme.
+/// Every layout as a small drawing of itself, the active theme's own first. The choice is kept
+/// per theme.
 #[component]
 fn LayoutSettings() -> impl IntoView {
     let theme = crate::state::get().theme;
+    let mine = format!("{}.", crate::theme::themes::USER_OWNER);
+    let mine = StoredValue::new(mine);
     view! {
-        {move || {
-            let layouts = theme.layouts();
-            (layouts.len() > 1).then(|| {
-                let options = layouts
-                    .iter()
-                    .map(|l| (l.id.to_owned(), l.label.to_owned()))
-                    .collect::<Vec<_>>();
-                view! {
-                    <Section title="Layout">
-                        <Row
-                            label="Arrangement"
-                            hint=Signal::derive(move || theme.layout.get().description.to_owned())
-                        >
-                            <Seg
-                                options=options
-                                value=Signal::derive(move || theme.layout.get().id.to_owned())
-                                on_change=Callback::new(move |v: String| theme.set_layout(&v))
-                            />
-                        </Row>
-                    </Section>
-                }
-            })
-        }}
+        <Section title="Layout">
+            <div class="theme-cards layout-cards" role="radiogroup" aria-label="Layout">
+                {move || theme.layouts().into_iter().map(|l| {
+                    let id = l.id;
+                    let on = move || theme.layout.get().id == id;
+                    view! {
+                        <div class="layout-card-wrap">
+                            <button
+                                class="theme-card"
+                                class:on=on
+                                role="radio"
+                                aria-checked=move || on().to_string()
+                                on:click=move |_| theme.set_layout(id)
+                            >
+                                <LayoutDrawing layout=l />
+                                <span class="theme-card-text">
+                                    <span class="theme-card-t">{l.label}</span>
+                                    {move || on().then(|| view! { <Icon ico=Ico::Check size=13.0 class="cyan2" /> })}
+                                </span>
+                                <span class="theme-card-d">{l.description}</span>
+                            </button>
+                            {mine.with_value(|m| id.starts_with(m)).then(|| view! {
+                                <button
+                                    class="icon-btn danger layout-card-x"
+                                    aria-label=format!("Remove {}", l.label)
+                                    on:click=move |_| theme.remove_user_layout(id)
+                                >
+                                    <Icon ico=Ico::Trash2 size=13.0 />
+                                </button>
+                            })}
+                        </div>
+                    }
+                }).collect_view()}
+            </div>
+        </Section>
+    }
+}
+
+/// Where a layout puts things, from its own values.
+#[component]
+fn LayoutDrawing(layout: &'static crate::theme::layouts::LayoutDef) -> impl IntoView {
+    use crate::theme::layouts::{AsidePlace, Composer, Frame, Side, Surface};
+    let f = Frame::of(layout, true);
+    let wide = layout.column_w >= 400;
+    view! {
+        <span
+            class="ld"
+            class:right=layout.side == Side::Right
+            class:islands=layout.surface == Surface::Islands
+            aria-hidden="true"
+        >
+            {f.top_nav.then(|| view! { <i class="ld-top"></i> })}
+            <span class="ld-row">
+                {f.rail.then(|| view! { <i class="ld-rail"></i> })}
+                {f.column.then(|| view! {
+                    <span class="ld-col" class:wide=wide>
+                        {f.column_nav.then(|| view! { <i class="ld-nav"></i> })}
+                        <i></i><i></i><i></i>
+                    </span>
+                })}
+                <span class="ld-main" class:stacked=layout.aside_place == AsidePlace::Bottom>
+                    <span class="ld-chat">
+                        {f.tabs.then(|| view! { <span class="ld-tabs"><i></i><i></i><i></i></span> })}
+                        <i class="ld-line"></i>
+                        <i class="ld-line short"></i>
+                        <i class="ld-box" class:float=layout.composer == Composer::Floating></i>
+                    </span>
+                    {f.aside.then(|| view! { <i class="ld-aside"></i> })}
+                </span>
+            </span>
+            {f.dock.then(|| view! { <i class="ld-dock"></i> })}
+        </span>
     }
 }
 
@@ -285,13 +337,7 @@ fn ThemeSettings() -> impl IntoView {
             id
         }
     });
-    let pick = move |id: &'static str| {
-        let overrides = theme.choice.with_untracked(|c| c.overrides.clone());
-        theme.set(ThemeChoice {
-            id: id.to_owned(),
-            overrides,
-        });
-    };
+    let pick = move |id: &'static str| theme.pick(id);
     let count = Memo::new(move |_| {
         theme
             .choice
@@ -299,6 +345,14 @@ fn ThemeSettings() -> impl IntoView {
     });
     view! {
         <Section title="Theme">
+            <Row label="Make your own" hint="Describe it or set it by hand, and try it on sample data before your app changes">
+                <Button
+                    kind=ButtonKind::Primary
+                    icon=Ico::Palette
+                    label="Create a theme"
+                    on_press=Callback::new(move |_| crate::views::settings::studio::open())
+                />
+            </Row>
             <div class="theme-cards">
                 {move || theme
                     .list()
@@ -355,7 +409,7 @@ fn ThemeSettings() -> impl IntoView {
             {OVERRIDABLE.iter().map(|k| view! { <TokenRow key=k /> }).collect_view()}
         </Section>
         <Note>
-            "Overrides take a #rrggbb colour and sit on top of whichever theme is active; washes and hover tints follow the token they come from."
+            "Pick a colour or type a #rrggbb value. Overrides belong to the theme they were set on and come back when you return to it; washes and hover tints follow the colour they come from."
             {move || (count.get() > 0).then(|| format!(" {} set.", count.get()))}
         </Note>
         <Show when=move || count.get() != 0>
@@ -371,6 +425,105 @@ fn ThemeSettings() -> impl IntoView {
                 />
             </div>
         </Show>
+        <YourThemes />
+    }
+}
+
+/// The active theme as editable JSON, and themes added from such JSON (kept on this device).
+#[component]
+fn YourThemes() -> impl IntoView {
+    use crate::shell::toast::{Toast, ToastKind};
+    let app = crate::state::get();
+    let theme = app.theme;
+    let text = RwSignal::new(String::new());
+    let error = RwSignal::new(None::<String>);
+    let toast = move |kind: ToastKind, t: String| {
+        app.toasts.push(Toast::new(kind, t));
+    };
+    let copy = Callback::new(move |_| {
+        let spec = crate::theme::themes::export_spec(&theme.choice.get_untracked());
+        let json = serde_json::to_string_pretty(&spec).unwrap_or_default();
+        leptos::task::spawn_local(async move {
+            match crate::native::clipboard_write(&json).await {
+                Ok(()) => toast(ToastKind::Ok, "Copied the theme".to_owned()),
+                Err(_) => {
+                    // No clipboard here: leave it in the box to copy by hand.
+                    text.set(json);
+                }
+            }
+        });
+    });
+    let add = Callback::new(move |_| match theme.import_theme(&text.get_untracked()) {
+        Ok(label) => {
+            text.set(String::new());
+            error.set(None);
+            toast(ToastKind::Ok, format!("Added {label}"));
+        }
+        Err(e) => error.set(Some(e)),
+    });
+    let mine = move || {
+        let prefix = format!("{}.", crate::theme::themes::USER_OWNER);
+        theme
+            .list()
+            .into_iter()
+            .filter(|t| t.id.starts_with(&prefix))
+            .collect::<Vec<_>>()
+    };
+    view! {
+        <Section title="Your themes">
+            <Row
+                label="Copy this theme"
+                hint="The active theme with your colour overrides, as JSON: colours, radii, fonts, component styles and layouts. Edit it, then add it below or share it"
+            >
+                <Button icon=Ico::Copy label="Copy JSON" on_press=copy />
+            </Row>
+            <Block>
+                <textarea
+                    class="set-area t-mono"
+                    aria-label="Theme JSON"
+                    placeholder="Paste a theme's JSON here to add it"
+                    spellcheck="false"
+                    prop:value=move || text.get()
+                    on:input=move |ev| {
+                        text.set(event_target_value(&ev));
+                        error.set(None);
+                    }
+                ></textarea>
+            </Block>
+            <Row
+                label="Add theme"
+                hint=Signal::derive(move || error.get().unwrap_or_else(|| "Give it a new \"id\" and \"label\" to keep it beside the one it came from".to_owned()))
+                bad=Signal::derive(move || error.get().is_some())
+            >
+                <Button
+                    icon=Ico::Plus
+                    label="Add theme"
+                    disabled=Signal::derive(move || text.with(|t| t.trim().is_empty()))
+                    on_press=add
+                />
+            </Row>
+            {move || mine().into_iter().map(|t| {
+                let id = t.id;
+                view! {
+                    <Row label=t.label hint=t.description>
+                        <button
+                            class="icon-btn"
+                            aria-label=format!("Edit {}", t.label)
+                            on:click=move |_| crate::views::settings::studio::edit(id)
+                        >
+                            <Icon ico=Ico::Pencil size=13.0 />
+                        </button>
+                        <button
+                            class="icon-btn danger"
+                            aria-label=format!("Remove {}", t.label)
+                            on:click=move |_| theme.remove_user_theme(id)
+                        >
+                            <Icon ico=Ico::Trash2 size=13.0 />
+                        </button>
+                    </Row>
+                }
+            }).collect_view()}
+        </Section>
     }
 }
 
@@ -408,11 +561,17 @@ fn TokenRow(key: &'static str) -> impl IntoView {
     let _ = find_theme;
     view! {
         <Row
-            label=key
-            hint=Signal::derive(move || if bad.get() { "Use a #rrggbb colour.".to_owned() } else { token_hint(key).to_owned() })
+            label=token_hint(key)
+            hint=Signal::derive(move || if bad.get() { "Use a #rrggbb colour.".to_owned() } else { key.to_owned() })
             bad=bad
         >
-            <span class="swatch" style=move || format!("background:{}", value.get())></span>
+            <input
+                type="color"
+                class="swatch"
+                aria-label=format!("Pick {}", token_hint(key).to_lowercase())
+                prop:value=move || value.get()
+                on:input=move |ev| change.run(event_target_value(&ev))
+            />
             <TextField
                 value=Signal::derive(move || if overridden.get() { value.get() } else { String::new() })
                 placeholder=Signal::derive(move || value.get())
@@ -442,6 +601,9 @@ pub fn ChatComposer() -> impl IntoView {
         <Section title="Sending">
             <Row label="While the agent is working, ⏎" hint=crate::state::kbd::kbd("⌘⏎") + " does the other one">
                 <PrefSeg key="busyEnter" options=&[("steer", "Steer"), ("queue", "Queue"), ("interrupt", "Interrupt")] />
+            </Row>
+            <Row label="Largest attachment" hint="Files over this are refused on this device. Hosts accept up to 4 GB a file">
+                <PrefSeg key="attachmentLimitMb" options=&[("0", "No limit"), ("1024", "1 GB"), ("100", "100 MB"), ("25", "25 MB")] />
             </Row>
         </Section>
         <Section title="Transcript">
@@ -1054,14 +1216,28 @@ pub fn DesignOptions() -> impl IntoView {
 }
 
 /// Per-provider override of "Expand reasoning" (#145): shows the effective state, so an
-/// untouched provider reads Expanded while the global toggle is on.
+/// untouched provider reads Expanded while the global toggle is on. Only the providers the active
+/// host has, and any already set: the choice is the device's, for all its hosts.
 #[component]
 fn ReasoningOverrides() -> impl IntoView {
     let prefs = crate::state::get().prefs;
-    crate::state::prefs::REASONING_PROVIDERS
-        .iter()
-        .map(|&p| {
-            view! {
+    let cfg = crate::state::config::get();
+    let shown = Memo::new(move |_| {
+        crate::state::prefs::REASONING_PROVIDERS
+            .iter()
+            .copied()
+            .filter(|p| {
+                cfg.providers
+                    .with(|s| crate::state::config::on_host(s.as_ref(), p))
+                    || !prefs.reasoning_override(p).is_empty()
+            })
+            .collect::<Vec<_>>()
+    });
+    view! {
+        <For
+            each=move || shown.get()
+            key=|p| *p
+            children=move |p| view! {
                 <Row label=format!("Reasoning · {}", crate::views::chat::provider_label(p))>
                     <Seg
                         options=opts(&[("open", "Expanded"), ("closed", "Collapsed")])
@@ -1070,6 +1246,6 @@ fn ReasoningOverrides() -> impl IntoView {
                     />
                 </Row>
             }
-        })
-        .collect_view()
+        />
+    }
 }

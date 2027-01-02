@@ -1420,6 +1420,7 @@ export class PluginService {
         tabs: c.tabs ?? [],
         settings: c.settings ?? [],
         themes: granted.includes("ui.contribute") ? (c.themes ?? []) : [],
+        layouts: granted.includes("ui.contribute") ? (c.layouts ?? []) : [],
         badges: p.runtime?.badgeMap ?? {},
         notices: p.runtime?.noticeList ?? [],
       });

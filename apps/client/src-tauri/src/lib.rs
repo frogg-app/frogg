@@ -12,7 +12,8 @@
 //! - `open_external { url }` (http/https/mailto only)
 //! - `open_mic_settings` → bool: the OS microphone privacy page (Windows, macOS); false elsewhere
 //! - `notify { title, body?, sound? }`, `notify_permission` → bool (asks when undecided)
-//! - `pick_files { multiple }` → `[{ name, mime, size, base64 }]`
+//! - `pick_files { multiple }` → `[{ id, name, mime, size }]`, held open until `release_picked { id }`;
+//!   `read_picked { id, start, end }` → raw bytes, see picked.rs
 //! - `save_text { name, text }` → false when the save dialog was cancelled
 //! - `save_image { name, mime?, data?, url? }` → gallery URI (Android only; see android_media.rs)
 //! - `clipboard_write { text }`, `clipboard_read` → string
@@ -50,6 +51,7 @@ mod apk;
 mod desktop;
 mod keepalive;
 mod lan_scan;
+mod picked;
 mod plugin_frame;
 #[cfg(desktop)]
 mod ssh;
@@ -77,8 +79,6 @@ fn is_app_link(url: &str) -> bool {
 }
 /// Event carrying a deep link to the UI.
 pub const OPEN_URL_EVENT: &str = "frogg://open-url";
-/// Largest attachment `pick_files` reads into memory.
-const MAX_ATTACHMENT: u64 = 25 * 1024 * 1024;
 
 pub(crate) fn open_external_url<R: Runtime>(app: &AppHandle<R>, url: &str) {
     let lower = url.to_ascii_lowercase();
@@ -290,10 +290,10 @@ fn notify_permission<R: Runtime>(app: AppHandle<R>) -> bool {
 
 #[derive(Serialize)]
 struct PickedFile {
+    id: u32,
     name: String,
     mime: String,
     size: u64,
-    base64: String,
 }
 
 fn mime_for(name: &str) -> &'static str {
@@ -382,6 +382,10 @@ async fn pick_files<R: Runtime>(
     } else {
         dialog.blocking_pick_file().into_iter().collect()
     };
+    let held = app.state::<picked::Picked>();
+    let cache = app.path().app_cache_dir().map_err(|e| e.to_string())?;
+    let mut options = tauri_plugin_fs::OpenOptions::new();
+    options.read(true);
     let mut out = Vec::new();
     for path in picked {
         let name = path
@@ -392,19 +396,35 @@ async fn pick_files<R: Runtime>(
                 let s = path.to_string();
                 s.rsplit('/').next().unwrap_or("attachment").to_owned()
             });
-        let bytes = app.fs().read(path).map_err(|e| e.to_string())?;
-        let size = bytes.len() as u64;
-        if size > MAX_ATTACHMENT {
-            return Err(format!("{name} is larger than 25 MB"));
-        }
+        let (id, size) = app
+            .fs()
+            .open(path, options.clone())
+            .and_then(|f| picked::seekable(f, &cache))
+            .and_then(|f| held.add(f))
+            .map_err(|e| format!("{name}: {e}"))?;
         out.push(PickedFile {
+            id,
             mime: mime_for(&name).into(),
             name,
             size,
-            base64: base64::engine::general_purpose::STANDARD.encode(bytes),
         });
     }
     Ok(out)
+}
+
+#[tauri::command]
+async fn read_picked(
+    held: tauri::State<'_, picked::Picked>,
+    id: u32,
+    start: u64,
+    end: u64,
+) -> Result<tauri::ipc::Response, String> {
+    held.read(id, start, end).map(tauri::ipc::Response::new)
+}
+
+#[tauri::command]
+fn release_picked(held: tauri::State<'_, picked::Picked>, id: u32) {
+    held.release(id);
 }
 
 #[tauri::command]
@@ -598,6 +618,7 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_store::Builder::default().build())
         .manage(Shell::default())
+        .manage(picked::Picked::default())
         .invoke_handler(tauri::generate_handler![
             native_info,
             window_minimize,
@@ -613,6 +634,8 @@ pub fn run() {
             notify,
             notify_permission,
             pick_files,
+            read_picked,
+            release_picked,
             save_text,
             save_image,
             clipboard_write,

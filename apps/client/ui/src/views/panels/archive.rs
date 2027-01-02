@@ -4,7 +4,8 @@
 //! - Header: totals and a one-click "Clear build files · N GB" (lossless, no confirm).
 //! - Host cards (2+ hosts) double as filters; offline hosts show cached sizes, read only.
 //! - Filter chips AND together (Eligible, Unpushed, Pinned, On disk); host chips OR.
-//! - Sections: On disk, then Shelved (collapsed), sorted by size.
+//! - One list in the chosen order (the `archiveSort` pref), last active first: headed by age for
+//!   the time orders and by project for that one. Shelved sessions sit among the rest.
 //! - Destructive actions are optimistic behind an 8 s undo toast; guarded rows (pinned,
 //!   unpushed, saved changes) need a per-row tick before delete.
 //! - Keys: j/k move · x select · r restore · c clear · s shelve · ⌫ delete · z undo · / search
@@ -17,10 +18,13 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use super::archived_chats::{ArchivedChat, Open};
-use crate::components::{Button, ButtonKind, Checkbox, Ico, Icon, Sheet as Dialog};
+use crate::components::{
+    Button, ButtonKind, Checkbox, Ico, Icon, Select, SelectOption, Sheet as Dialog,
+};
 use crate::shell::panel_head::PanelHead;
-use crate::state::archive::{online, store, Action, Archive, Entry, RowOp};
+use crate::state::archive::{online, store, Action, Archive, Entry, RowOp, Sort};
 use crate::state::config::{ago, fmt_bytes};
+use crate::state::sessions::age_group;
 use crate::state::{self};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -53,6 +57,18 @@ impl Filter {
             Filter::Pinned => e.pinned,
             Filter::OnDisk => e.on_disk(),
         }
+    }
+}
+
+/// A heading and the rows under it, each with its place in the whole list.
+type Section = (Option<String>, Vec<(usize, Row)>);
+
+/// The heading `e` comes under in an order, if that has headings.
+fn section(sort: Sort, e: &Entry) -> Option<String> {
+    match sort {
+        Sort::Recent | Sort::Archived | Sort::Oldest => Some(age_group(sort.time(e)).into()),
+        Sort::Project => Some(e.project().into()),
+        Sort::Name | Sort::Size => None,
     }
 }
 
@@ -99,7 +115,7 @@ pub fn ArchivePanel() -> impl IntoView {
     let search = RwSignal::new(String::new());
     let selected = RwSignal::new(HashSet::<(String, String)>::new());
     let focus = RwSignal::new(0usize);
-    let shelved_open = RwSignal::new(false);
+    let sort = Memo::new(move |_| Sort::from_id(&app.prefs.text("archiveSort")));
     let anchor = RwSignal::new(None::<usize>);
     let guard_sheet = RwSignal::new(None::<Vec<Row>>);
     let search_ref = NodeRef::<leptos::html::Input>::new();
@@ -187,16 +203,12 @@ pub fn ArchivePanel() -> impl IntoView {
                 });
             }
         }
-        rows.sort_by(|x, y| {
-            y.entry
-                .bytes
-                .unwrap_or(0.0)
-                .partial_cmp(&x.entry.bytes.unwrap_or(0.0))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        let sort = sort.get();
+        rows.sort_by(|x, y| sort.cmp(&x.entry, &y.entry));
         rows
     });
 
+    // What the list shows, in its order; the keyboard moves through the same.
     let visible = Memo::new(move |_| {
         let f = filters.get();
         let hf = host_filter.get();
@@ -216,35 +228,13 @@ pub fn ArchivePanel() -> impl IntoView {
                         .unwrap_or("")
                         .to_lowercase()
                         .contains(&q)
+                    || r.entry.project().to_lowercase().contains(&q)
                     || r.entry.cwd.to_lowercase().contains(&q)
                     || r.host_name.to_lowercase().contains(&q)
                     || hits.contains(&(r.host.clone(), r.entry.workspace_id.clone()))
             })
             .collect::<Vec<_>>()
     });
-    let on_disk = Memo::new(move |_| {
-        visible
-            .get()
-            .into_iter()
-            .filter(|r| r.entry.on_disk())
-            .collect::<Vec<_>>()
-    });
-    let shelved = Memo::new(move |_| {
-        visible
-            .get()
-            .into_iter()
-            .filter(|r| !r.entry.on_disk())
-            .collect::<Vec<_>>()
-    });
-    // Keyboard order: on-disk rows, then shelved rows when that section is open.
-    let ordered = Memo::new(move |_| {
-        let mut v = on_disk.get();
-        if shelved_open.get() {
-            v.extend(shelved.get());
-        }
-        v
-    });
-
     let totals = Memo::new(move |_| {
         let rows = all_rows.get();
         let disk: f64 = rows.iter().map(|r| r.entry.bytes.unwrap_or(0.0)).sum();
@@ -294,7 +284,7 @@ pub fn ArchivePanel() -> impl IntoView {
             .filter(|r| sel.contains(&r.key()))
             .collect::<Vec<_>>()
     };
-    let focused_row = move || ordered.get_untracked().get(focus.get_untracked()).cloned();
+    let focused_row = move || visible.get_untracked().get(focus.get_untracked()).cloned();
     let target_rows = move || {
         let s = selected_rows();
         if s.is_empty() {
@@ -313,7 +303,7 @@ pub fn ArchivePanel() -> impl IntoView {
     };
 
     let toggle = move |i: usize, shift: bool| {
-        let rows = ordered.get_untracked();
+        let rows = visible.get_untracked();
         let Some(r) = rows.get(i) else { return };
         let range = match (shift, anchor.get_untracked()) {
             (true, Some(start)) => {
@@ -365,7 +355,7 @@ pub fn ArchivePanel() -> impl IntoView {
             }
             return;
         }
-        let n = ordered.get_untracked().len();
+        let n = visible.get_untracked().len();
         let handled = match ev.key().as_str() {
             "j" | "ArrowDown" => {
                 focus.update(|f| *f = (*f + 1).min(n.saturating_sub(1)));
@@ -588,6 +578,14 @@ pub fn ArchivePanel() -> impl IntoView {
                         }
                     })
                     .collect_view()}
+            </div>
+        }
+    };
+
+    let find = move || {
+        let options = Sort::ALL.map(|s| SelectOption::new(s.id(), s.label()));
+        view! {
+            <div class="av-find">
                 <input
                     node_ref=search_ref
                     class="input av-search"
@@ -595,6 +593,19 @@ pub fn ArchivePanel() -> impl IntoView {
                     prop:value=move || search.get()
                     on:input=move |ev| search.set(event_target_value(&ev))
                 />
+                <div class="av-sort">
+                    <span class="av-sort-l">"Sort"</span>
+                    <Select
+                        options=options.to_vec()
+                        value=Signal::derive(move || sort.get().id().to_string())
+                        on_change=Callback::new(move |v: String| {
+                            app.prefs.set("archiveSort", v);
+                            focus.set(0);
+                        })
+                        chip=true
+                        keys=true
+                    />
+                </div>
             </div>
         }
     };
@@ -643,21 +654,28 @@ pub fn ArchivePanel() -> impl IntoView {
             }
             t
         };
-        let meta = format!(
-            "{}{} · archived {}",
-            if multi.get_untracked() {
-                format!("{} · ", r.host_name)
-            } else {
-                String::new()
-            },
-            e.branch.clone().unwrap_or_else(|| "no branch".into()),
-            ago(&e.archived_at)
-        );
+        let archived = ago(&e.archived_at);
+        let used = e.last_activity_at.as_deref().map(ago);
+        let by = sort.get_untracked();
+        let when = ago(by.time(&e));
+        let when_title = match &used {
+            Some(t) => format!("Last active {t} · archived {archived}"),
+            None => format!("Archived {archived}"),
+        };
+        let mut meta = Vec::new();
+        if multi.get_untracked() {
+            meta.push(r.host_name.clone());
+        }
+        meta.extend(e.project_name.clone());
+        meta.push(e.branch.clone().unwrap_or_else(|| "no branch".into()));
+        meta.push(match (&used, by) {
+            (Some(used), Sort::Archived) => format!("active {used}"),
+            _ => format!("archived {archived}"),
+        });
+        let meta = meta.join(" · ");
         let open_row = Open {
             host: r.host.clone(),
-            workspace_id: e.workspace_id.clone(),
-            title: e.title.clone(),
-            sub: meta.clone(),
+            entry: e.clone(),
         };
         view! {
             <div
@@ -685,7 +703,10 @@ pub fn ArchivePanel() -> impl IntoView {
                 }
             >
                 <div class="av-main">
-                    <span class="av-title">{e.title.clone()}</span>
+                    <span class="av-top">
+                        <span class="av-title">{e.title.clone()}</span>
+                        <span class="t-mono av-when" title=when_title>{when}</span>
+                    </span>
                     <span class="t-mono av-meta">{meta}</span>
                     <span class="av-tags">
                         {tags
@@ -747,9 +768,7 @@ pub fn ArchivePanel() -> impl IntoView {
     };
 
     let list = move || {
-        let disk = on_disk.get();
-        let shelf = shelved.get();
-        let base = disk.len();
+        let rows = visible.get();
         let total = all_rows.get().len();
         if total == 0 {
             let loading = a.by_host.with(|m| m.values().any(|x| x.loading));
@@ -765,7 +784,7 @@ pub fn ArchivePanel() -> impl IntoView {
                 .into_any()
             };
         }
-        if disk.is_empty() && shelf.is_empty() {
+        if rows.is_empty() {
             return view! {
                 <div class="av-empty">
                     <span class="t-display">"No sessions match"</span>
@@ -782,23 +801,28 @@ pub fn ArchivePanel() -> impl IntoView {
             }
             .into_any();
         }
-        let shelf_n = shelf.len();
-        view! {
-            {(!disk.is_empty()).then(|| view! {
-                <div class="av-sec t-label">"On disk" <span class="t-mono">{disk.len()}</span></div>
-            })}
-            {disk.into_iter().enumerate().map(|(i, r)| row_view(r, i)).collect_view()}
-            {(shelf_n > 0).then(|| view! {
-                <button class="av-sec t-label av-sec-btn" on:click=move |_| shelved_open.update(|o| *o = !*o)>
-                    <Icon ico=Signal::derive(move || if shelved_open.get() { Ico::ChevronDown } else { Ico::ChevronRight }) size=12.0 />
-                    "Shelved" <span class="t-mono">{shelf_n} " · ~0 B"</span>
-                </button>
-            })}
-            {move || shelved_open.get().then(|| {
-                shelved.get().into_iter().enumerate().map(|(i, r)| row_view(r, base + i)).collect_view()
-            })}
+        let by = sort.get_untracked();
+        let mut sections: Vec<Section> = Vec::new();
+        for (i, r) in rows.into_iter().enumerate() {
+            let name = section(by, &r.entry);
+            match sections.last_mut() {
+                Some((n, list)) if *n == name => list.push((i, r)),
+                _ => sections.push((name, vec![(i, r)])),
+            }
         }
-        .into_any()
+        sections
+            .into_iter()
+            .map(|(name, list)| {
+                let n = list.len();
+                view! {
+                    {name.map(|name| view! {
+                        <div class="av-sec t-label">{name} <span class="t-mono">{n}</span></div>
+                    })}
+                    {list.into_iter().map(|(i, r)| row_view(r, i)).collect_view()}
+                }
+            })
+            .collect_view()
+            .into_any()
     };
 
     let bulk = move || {
@@ -869,7 +893,7 @@ pub fn ArchivePanel() -> impl IntoView {
                 <Show when=move || !all_rows.get().is_empty()>
                     {meter}
                     <div class="av-hosts">{host_cards}</div>
-                    {chips}
+                    <div class="av-filters">{chips}{find()}</div>
                 </Show>
                 <div class="av-list">{list}</div>
                 {bulk}

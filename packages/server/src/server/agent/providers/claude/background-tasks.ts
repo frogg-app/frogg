@@ -23,23 +23,27 @@ interface TaskFrame {
  * leave one counted for ever. CLIs from before it only send a frame about each task.
  */
 export class ClaudeBackgroundTasks {
-  private running = new Set<string>();
+  /** When each was first seen running, by task id. */
+  private running = new Map<string, number>();
   private readonly ambient = new Set<string>();
   private readonly subagents = new Set<string>();
   private listed = false;
   private reported = 0;
+  private reportedSince: number | null = null;
 
-  constructor(private readonly onChange: (count: number) => void) {}
+  /** `since`: when the oldest one still running started, in ms. */
+  constructor(private readonly onChange: (count: number, since: number | null) => void) {}
 
   observe(message: SDKMessage): void {
     if (message.type !== "system") return;
     const frame = message as TaskFrame;
     if (frame.subtype === "background_tasks_changed") {
       this.listed = true;
-      this.running = new Set(
+      const before = this.running;
+      this.running = new Map(
         (frame.tasks ?? [])
           .filter((task) => !task.ambient && !SUBAGENT_TASK_TYPES.has(task.task_type ?? ""))
-          .map((task) => task.task_id),
+          .map((task) => [task.task_id, before.get(task.task_id) ?? Date.now()]),
       );
     } else if (frame.task_id) {
       this.observeTask(frame.task_id, frame);
@@ -71,13 +75,16 @@ export class ClaudeBackgroundTasks {
       (status !== undefined && !["pending", "running", "paused"].includes(status));
     const backgrounded = frame.is_backgrounded ?? frame.patch?.is_backgrounded;
     if (ended || backgrounded === false) this.running.delete(id);
-    else if (backgrounded) this.running.add(id);
+    else if (backgrounded && !this.running.has(id)) this.running.set(id, Date.now());
   }
 
   private report(): void {
-    const count = [...this.running].filter((id) => !this.ambient.has(id)).length;
-    if (count === this.reported) return;
+    const starts = [...this.running].filter(([id]) => !this.ambient.has(id)).map(([, at]) => at);
+    const count = starts.length;
+    const since = count > 0 ? Math.min(...starts) : null;
+    if (count === this.reported && since === this.reportedSince) return;
     this.reported = count;
-    this.onChange(count);
+    this.reportedSince = since;
+    this.onChange(count, since);
   }
 }

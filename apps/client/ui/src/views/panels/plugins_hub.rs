@@ -190,6 +190,7 @@ impl Contrib {
     }
 }
 
+/// Amber is kept for what needs the owner, so lasting facts (remote control, dev link) stay plain.
 fn host_chips(p: &Value, panels: usize, rc_allowed: bool) -> Chips {
     let mut out: Chips = Vec::new();
     let enabled = p["enabled"].as_bool().unwrap_or(false);
@@ -202,7 +203,7 @@ fn host_chips(p: &Value, panels: usize, rc_allowed: bool) -> Chips {
         out.push((status, "warn"));
     }
     if p["remoteControl"] == true && rc_allowed {
-        out.push((t("plg.chip.remote_on").into(), "warn"));
+        out.push((t("plg.chip.remote_on").into(), ""));
     } else if remote_capable(p) {
         out.push((t("plg.chip.remote_capable").into(), ""));
     }
@@ -213,7 +214,7 @@ fn host_chips(p: &Value, panels: usize, rc_allowed: bool) -> Chips {
         out.push((t_with("plg.chip.update", &[("version", u)]), "ok"));
     }
     if is_dev(p) {
-        out.push((t("plg.chip.dev").into(), "warn"));
+        out.push((t("plg.chip.dev").into(), ""));
     }
     if p["preinstalled"] == true {
         out.push((t("plg.chip.builtin").into(), ""));
@@ -532,10 +533,16 @@ fn Card(
         let (target, id) = (t3.clone(), id.clone());
         Callback::new(move |_: ()| open_plugin(&target, &id, "sessions"))
     };
+    let chip = move |class: &'static str, text: String| {
+        view! {
+            <button class=class on:click=move |ev| { ev.stop_propagation(); to_sessions.run(()) }>{text}</button>
+        }
+    };
     view! {
         <div
             class="pl-card cut flip"
             class:off=move || !enabled.get()
+            class:attention=move || asked.get() || owned.with(|o| o.attention > 0)
             role="button"
             tabindex="0"
             on:click=move |_| open_plugin(&t2, &i2, "")
@@ -558,17 +565,20 @@ fn Card(
             </div>
             {(!desc.is_empty()).then(|| view! { <span class="pl-desc">{desc}</span> })}
             <div class="pl-chips">
+                // What needs the owner comes first, ahead of what the plugin is.
+                {move || {
+                    let attention = owned.with(|o| o.attention);
+                    view! {
+                        {asked.get().then(|| view! { <span class="pl-chip t-mono needs">{t("plg.waiting")}</span> })}
+                        {(attention > 0).then(|| chip("pl-chip pl-chip-go t-mono needs", attention_text(attention)))}
+                    }
+                }}
                 {chips.into_iter().map(|(c, k)| view! { <span class=format!("pl-chip t-mono {k}")>{c}</span> }).collect_view()}
                 {move || {
-                    let Tally { sessions, attention, working } = owned.get();
-                    let chip = move |class: &'static str, text: String| view! {
-                        <button class=class on:click=move |ev| { ev.stop_propagation(); to_sessions.run(()) }>{text}</button>
-                    };
+                    let Tally { sessions, working, .. } = owned.get();
                     view! {
                         {(sessions > 0).then(|| chip("pl-chip pl-chip-go t-mono", sessions_text(sessions)))}
                         {(working > 0).then(|| chip("pl-chip pl-chip-go t-mono work", working_text(working)))}
-                        {asked.get().then(|| view! { <span class="pl-chip t-mono warn">{t("plg.waiting")}</span> })}
-                        {(attention > 0).then(|| chip("pl-chip pl-chip-go t-mono warn", attention_text(attention)))}
                     }
                 }}
             </div>

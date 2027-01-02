@@ -145,14 +145,18 @@ pub struct SubagentTimelineOptions {
     pub timeout_ms: Option<u64>,
 }
 
-/// Inputs for `upload_file_stream`. `read(start, end)` returns bytes `[start, end)`.
+/// Reads the bytes `[start, end)` of a file being uploaded.
+pub type ReadRange<'a> = dyn Fn(u64, u64) -> futures::future::LocalBoxFuture<'a, std::result::Result<Vec<u8>, String>>
+    + 'a;
+
+/// Inputs for `upload_file_stream`. The file is read one chunk at a time, as it is sent.
 pub struct FileUploadInput<'a> {
     pub file_name: String,
     pub mime_type: String,
     pub size: u64,
     pub modified_at: Option<String>,
     pub chunk_size: Option<u64>,
-    pub read: &'a dyn Fn(u64, u64) -> Vec<u8>,
+    pub read: &'a ReadRange<'a>,
     pub on_progress: Option<&'a dyn Fn(u64, u64)>,
 }
 
@@ -1848,7 +1852,14 @@ impl DaemonClient {
                 return abort(rid);
             }
             let next = (sent + chunk).min(size);
-            let payload = (input.read)(sent, next);
+            let payload = match (input.read)(sent, next).await {
+                Ok(payload) => payload,
+                Err(e) => {
+                    // Ended short, so the daemon drops the partial file.
+                    let _ = send(&FileFrame::End { request_id: rid });
+                    return Err(Error::Send(e));
+                }
+            };
             let n = payload.len() as u64;
             send(&FileFrame::Chunk {
                 request_id: rid.clone(),

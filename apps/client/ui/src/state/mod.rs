@@ -23,6 +23,9 @@ pub mod explain;
 pub mod files;
 pub mod fleet;
 pub mod forgotten;
+pub mod gist;
+pub mod guest;
+pub mod guest_gone;
 pub mod hosts;
 pub mod hostview;
 pub mod html_page;
@@ -39,6 +42,7 @@ pub mod pairing;
 pub mod plugin_contrib;
 pub mod plugin_sessions;
 pub mod prefs;
+pub mod preview;
 pub mod processes;
 pub mod profile;
 pub mod projects;
@@ -64,7 +68,9 @@ use crate::shell::toast::Toasts;
 use crate::theme::layout::Viewport;
 use crate::theme::ThemeStore;
 
-pub use agents::{background_work, bucket_of, turn_bucket, Agent, Agents, Bucket, Session};
+pub use agents::{
+    background_work, bucket_of, turn_bucket, waiting_on, Agent, Agents, Bucket, Session,
+};
 pub use connection::{Conn, Connections, Link};
 pub use hosts::{Host, Hosts};
 pub use prefs::Prefs;
@@ -129,9 +135,11 @@ pub fn init() -> AppState {
     signin::init();
     look::init();
     crate::views::panels::plugins::init_plugin_themes();
-    // Client plugins installed on this device (#184) start with the app.
-    crate::plugins::runtime::load();
-    crate::plugins::dev::init();
+    // Client plugins installed on this device (#184) start with the app, not with a theme preview.
+    if !preview::on() {
+        crate::plugins::runtime::load();
+        crate::plugins::dev::init();
+    }
     app
 }
 

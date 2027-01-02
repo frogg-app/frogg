@@ -7,7 +7,7 @@
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
-use crate::state::{bucket_of, plugin_sessions};
+use crate::state::{bucket_of, guest, plugin_sessions};
 
 fn is_typing(ev: &web_sys::KeyboardEvent) -> bool {
     let Some(el) = ev
@@ -144,13 +144,19 @@ pub fn install() {
                     ev.prevent_default();
                 }
             }
+            // A sandbox has neither terminals nor the palette.
+            Action::NewTerminal | Action::Palette if guest::on_untracked() => ev.prevent_default(),
             Action::NewTerminal => {
                 ev.prevent_default();
                 new_terminal();
             }
             Action::NewSession => {
                 ev.prevent_default();
-                ui.set_new_session(true, None);
+                if guest::on_untracked() {
+                    guest::new_chat();
+                } else {
+                    ui.set_new_session(true, None);
+                }
             }
             Action::Palette => {
                 ev.prevent_default();

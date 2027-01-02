@@ -154,6 +154,8 @@ export async function generateConfig(build: BrandBuild): Promise<void> {
     DEFAULT_CLAIM_MODE: brand.daemon.claimMode,
     DEFAULT_CLAIM_SCOPE_LOCAL: brand.daemon.claimScope === "local",
     DEFAULT_PROVIDER_UPDATE_CHECKS: brand.daemon.providerUpdateChecks,
+    // Whether this build has guest access at all; nothing at run time can change it.
+    GUEST_ACCESS_ENABLED: brand.guestAccess.enabled,
     // The daemon config's default `hostSettings.hiddenSections` (daemon_settings.rs).
     HOST_SETTINGS_HIDDEN_SECTIONS: JSON.stringify(brand.hostSettings.hiddenSections),
     // The resolved plugin policy (PluginBrandPolicy), for plugins/service.rs.

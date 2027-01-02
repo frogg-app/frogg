@@ -44,6 +44,10 @@ const worker = (code: string, name: string, usage: Usage, over: Partial<Computer
   ...over,
 });
 /** The rows with the first worker's CPU at `cpu`. */
+const day = (from: string) => Array.from({ length: 48 }, (_, i) => Number(from[i] ?? 0));
+const sent: Record<string, number[]> = {
+  "gv7db-tsmq5": day("000000001342530001002468753102200000131425364213"),
+};
 const rows = (cpu: number) =>
   panelItems(
     [
@@ -61,6 +65,7 @@ const rows = (cpu: number) =>
       ),
     ],
     "0.6.0",
+    (code) => sent[code] ?? day(""),
   );
 
 await run(
@@ -110,6 +115,11 @@ await run(
     if ((await row.getByRole("meter").count()) !== 4) throw new Error("not four bars");
     const other = page.locator(".pn-plugin-item").filter({ hasText: "OFFICE" });
     if ((await other.getByRole("meter").count()) !== 3) throw new Error("a bar for an unknown GPU");
+    for (const [of, text] of [
+      [row, "Jobs: 94 in the last 24 hours"],
+      [other, "Jobs: 0 in the last 24 hours"],
+    ] as const)
+      await of.getByRole("img", { name: text }).waitFor({ timeout: T });
     await shot(page, "1-desktop");
 
     await row.getByRole("button", { name: "Remove" }).click();

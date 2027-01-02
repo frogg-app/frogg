@@ -48,17 +48,19 @@ await run(
     };
     const tab = (name: string) => page.locator(".sto-tabs .seg-opt").filter({ hasText: name });
 
-    await fits("clean");
-    await page
-      .locator(".sto-tabs")
-      .getByRole("button", { name: /Rescan|Run disk map/ })
-      .click();
+    await fits("empty");
+    await tab("Disk map").click();
+    await page.locator(".sto-tabs").getByRole("button", { name: "Scan" }).click();
     await page.locator(".sto-tb").first().waitFor({ timeout: T });
     await fits("scanning");
     await page.locator(".sto-state", { hasText: "Scanned" }).waitFor({ timeout: 40_000 });
     await fits("map");
     await page.locator(".sto-tb:not(.frame)").first().click();
     await fits("selected");
+    await tab("Clean up").click();
+    await page.locator(".sto-an-open").first().click();
+    await page.locator(".sto-an-item").first().waitFor({ timeout: T });
+    await fits("clean");
     for (const name of ["Projects", "Worktrees", "Sessions"]) {
       await tab(name).click();
       await page.waitForTimeout(200);

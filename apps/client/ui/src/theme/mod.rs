@@ -2,6 +2,7 @@
 //! an injected stylesheet, the stored choice, layout breakpoints. Base tokens, motion keyframes
 //! and fonts live in `styles/theme.css`; the contract is `styles/THEMING.md`.
 
+pub mod checks;
 pub mod layout;
 pub mod layouts;
 pub mod look;
@@ -11,6 +12,7 @@ pub mod tokens;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
+pub use layouts::LayoutSpec;
 pub use themes::{alpha, resolve, ThemeChoice, ThemeDef, ThemeSpec, THEMES};
 
 use crate::state::storage;
@@ -19,6 +21,12 @@ const KEY: &str = "frogg.next.theme";
 const SHELL_KEY: &str = "frogg.next.chrome";
 /// The layout chosen per theme: `{ themeId: layoutId }`.
 const LAYOUT_KEY: &str = "frogg.next.layouts";
+/// Colour overrides of the themes not active now: `{ themeId: { key: "#rrggbb" } }`.
+const OVERRIDES_KEY: &str = "frogg.next.themeOverrides";
+/// Themes the user imported: a list of `ThemeSpec`.
+const USER_THEMES_KEY: &str = "frogg.next.userThemes";
+/// Layouts the user made or imported: a list of `LayoutSpec`.
+const USER_LAYOUTS_KEY: &str = "frogg.next.userLayouts";
 
 /// Glide: sliding selection indicators (tabs, segments), ms on the `--ease` curve.
 pub const GLIDE_MS: u32 = 200;
@@ -30,6 +38,58 @@ pub const OVERLAY_OUT_MS: u32 = 150;
 pub const TOAST_IN_MS: u32 = 200;
 pub const TOAST_OUT_MS: u32 = 150;
 pub const TOAST_LIFE_MS: u32 = 4200;
+
+thread_local! {
+    /// The themes plugins contribute now, kept so the user's own can be registered beside them.
+    static PLUGIN_THEMES: std::cell::RefCell<Vec<(String, ThemeSpec)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The layouts they contribute.
+    static PLUGIN_LAYOUTS: std::cell::RefCell<Vec<(String, LayoutSpec)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Layouts the user made or imported, oldest first.
+pub fn user_layouts() -> Vec<LayoutSpec> {
+    storage::get_json(USER_LAYOUTS_KEY).unwrap_or_default()
+}
+
+/// `id` as a user's own theme or layout is registered.
+pub fn user_id(id: &str) -> String {
+    format!("{}.{id}", themes::USER_OWNER)
+}
+
+/// Themes the user imported, oldest first.
+pub fn user_themes() -> Vec<ThemeSpec> {
+    storage::get_json(USER_THEMES_KEY).unwrap_or_default()
+}
+
+/// Registers the plugins' themes and layouts and the user's, and drops every other registered one.
+fn register_all() {
+    // Layouts first: themes name them.
+    let mut arranged = PLUGIN_LAYOUTS.with(|p| p.borrow().clone());
+    arranged.retain(|(owner, _)| owner != themes::USER_OWNER);
+    arranged.extend(
+        user_layouts()
+            .into_iter()
+            .map(|spec| (themes::USER_OWNER.to_owned(), spec)),
+    );
+    let ids: Vec<String> = arranged
+        .iter()
+        .filter_map(|(owner, spec)| layouts::register(owner, spec))
+        .collect();
+    layouts::retain_registered(&ids);
+    let mut all = PLUGIN_THEMES.with(|p| p.borrow().clone());
+    // No plugin may register under the user's owner id.
+    all.retain(|(owner, _)| owner != themes::USER_OWNER);
+    all.extend(
+        user_themes()
+            .into_iter()
+            .map(|spec| (themes::USER_OWNER.to_owned(), spec)),
+    );
+    let ids: Vec<String> = all
+        .iter()
+        .filter_map(|(owner, spec)| themes::register(owner, spec))
+        .collect();
+    themes::retain_registered(&ids);
+}
 
 thread_local! {
     /// Settings → Appearance "Syntax colours": a theme id whose syntax palette replaces the
@@ -133,6 +193,7 @@ pub fn layout_for(theme_id: &str) -> &'static layouts::LayoutDef {
 
 impl ThemeStore {
     pub fn init() -> Self {
+        register_all();
         let mut choice = read_stored();
         // `?theme=<id>` and `?layout=<id>` (demos, links): switch and remember, as Settings would.
         let (q_theme, q_layout) = url_choice();
@@ -145,7 +206,7 @@ impl ThemeStore {
         }
         if let Some(l) = q_layout {
             let theme = themes::find_theme(&choice.id);
-            if theme.look.layouts.contains(&l.as_str()) {
+            if layouts::find_layout(&l).is_some() {
                 let mut stored = stored_layouts();
                 stored.insert(theme.id.to_owned(), l);
                 storage::set_json(LAYOUT_KEY, &stored);
@@ -169,12 +230,19 @@ impl ThemeStore {
     /// Replaces the contributed themes with `contributed` (owner id, spec). A stored choice of a
     /// theme that is not (yet) available falls back to Material without being forgotten, so it
     /// comes back when its plugin does.
-    pub fn set_contributed(&self, contributed: &[(String, ThemeSpec)]) {
-        let ids: Vec<String> = contributed
-            .iter()
-            .filter_map(|(owner, spec)| themes::register(owner, spec))
-            .collect();
-        themes::retain_registered(&ids);
+    pub fn set_contributed(
+        &self,
+        contributed: &[(String, ThemeSpec)],
+        arranged: &[(String, LayoutSpec)],
+    ) {
+        PLUGIN_THEMES.with(|p| *p.borrow_mut() = contributed.to_vec());
+        PLUGIN_LAYOUTS.with(|p| *p.borrow_mut() = arranged.to_vec());
+        self.refresh_catalog();
+    }
+
+    /// Re-registers the plugins' and the user's themes and re-applies the choice.
+    fn refresh_catalog(&self) {
+        register_all();
         self.catalog.update(|n| *n += 1);
         let choice = self.choice.get_untracked();
         apply(&choice);
@@ -188,22 +256,101 @@ impl ThemeStore {
         self.choice.set(choice);
     }
 
-    /// Layouts the active theme offers, in its order. Tracks the choice and catalog.
+    /// Switches to theme `id`. Colour overrides stay with the theme they were made on.
+    pub fn pick(&self, id: &str) {
+        let mut stash: themes::OverrideStash = storage::get_json(OVERRIDES_KEY).unwrap_or_default();
+        let next = themes::switch_theme(&self.choice.get_untracked(), id, &mut stash);
+        storage::set_json(OVERRIDES_KEY, &stash);
+        self.set(next);
+    }
+
+    /// Adds a theme from pasted JSON (`themes::parse_user_theme`) with the layouts it brings, and
+    /// switches to it. Returns its label.
+    pub fn import_theme(&self, json: &str) -> Result<String, String> {
+        self.save_user_theme(themes::parse_user_theme(json)?)
+    }
+
+    /// Keeps `spec` as one of the user's themes, replacing the one with its id, and switches to
+    /// it. Its `custom_layouts` become the user's layouts.
+    pub fn save_user_theme(&self, mut spec: ThemeSpec) -> Result<String, String> {
+        let mut mine = user_themes();
+        mine.retain(|t| t.id != spec.id);
+        if mine.len() >= themes::MAX_USER_THEMES {
+            return Err(format!(
+                "You already have {} themes of your own; remove one first.",
+                themes::MAX_USER_THEMES
+            ));
+        }
+        let arranged = merged_layouts(std::mem::take(&mut spec.custom_layouts))?;
+        let id = user_id(&spec.id);
+        let label = spec.label.trim().to_owned();
+        mine.push(spec);
+        storage::set_json(USER_LAYOUTS_KEY, &arranged);
+        storage::set_json(USER_THEMES_KEY, &mine);
+        // The theme opens in its own layout, not the one picked for an earlier version of it.
+        let mut stored = stored_layouts();
+        if stored.remove(&id).is_some() {
+            storage::set_json(LAYOUT_KEY, &stored);
+        }
+        self.refresh_catalog();
+        self.pick(&id);
+        Ok(label)
+    }
+
+    /// Keeps a layout as one of the user's, replacing the one with its id, and switches the
+    /// active theme to it. Returns its label.
+    pub fn save_user_layout(&self, spec: LayoutSpec) -> Result<String, String> {
+        let (id, label) = (user_id(&spec.id), spec.label.trim().to_owned());
+        let arranged = merged_layouts(vec![spec])?;
+        storage::set_json(USER_LAYOUTS_KEY, &arranged);
+        self.refresh_catalog();
+        self.set_layout(&id);
+        Ok(label)
+    }
+
+    /// Removes one of the user's layouts by its full id; themes using it fall back to their own.
+    pub fn remove_user_layout(&self, full_id: &str) {
+        let mut mine = user_layouts();
+        mine.retain(|l| user_id(&l.id) != full_id);
+        storage::set_json(USER_LAYOUTS_KEY, &mine);
+        self.refresh_catalog();
+    }
+
+    /// Removes one of the user's themes by its full id (`user.<id>`); the choice falls back to
+    /// the default theme if it was active.
+    pub fn remove_user_theme(&self, full_id: &str) {
+        let prefix = format!("{}.", themes::USER_OWNER);
+        let Some(id) = full_id.strip_prefix(&prefix) else {
+            return;
+        };
+        let mut mine = user_themes();
+        mine.retain(|t| t.id != id);
+        storage::set_json(USER_THEMES_KEY, &mine);
+        if self.choice.with_untracked(|c| c.id == full_id) {
+            self.pick(themes::DEFAULT_THEME_ID);
+        }
+        self.refresh_catalog();
+    }
+
+    /// Every layout, the active theme's own first. Tracks the choice and catalog.
     pub fn layouts(&self) -> Vec<&'static layouts::LayoutDef> {
         self.catalog.track();
         let id = self.choice.with(|c| c.id.clone());
-        themes::find_theme(&id)
-            .look
-            .layouts
-            .iter()
+        let own = themes::find_theme(&id).look.layouts;
+        let rest = layouts::all()
+            .into_iter()
+            .filter(|l| !own.contains(&l.id))
+            .collect::<Vec<_>>();
+        own.iter()
             .filter_map(|l| layouts::find_layout(l))
+            .chain(rest)
             .collect()
     }
 
     /// Switches the active theme's layout and remembers it for that theme.
     pub fn set_layout(&self, layout_id: &str) {
         let theme = themes::find_theme(&self.choice.with_untracked(|c| c.id.clone()));
-        if !theme.look.layouts.contains(&layout_id) {
+        if layouts::find_layout(layout_id).is_none() {
             return;
         }
         let mut stored = stored_layouts();
@@ -217,6 +364,25 @@ impl ThemeStore {
     pub fn scheme(&self) -> &'static str {
         themes::find_theme(&self.choice.with(|c| c.id.clone())).scheme
     }
+}
+
+/// The user's layouts with `added` among them, each replacing the one with its id.
+fn merged_layouts(added: Vec<LayoutSpec>) -> Result<Vec<LayoutSpec>, String> {
+    let mut mine = user_layouts();
+    for spec in added {
+        if !themes::safe_name(&spec.id) || spec.label.trim().is_empty() {
+            return Err("A layout needs an id (letters, digits, '-') and a label.".to_owned());
+        }
+        mine.retain(|l| l.id != spec.id);
+        mine.push(spec);
+    }
+    if mine.len() > layouts::MAX_USER_LAYOUTS {
+        return Err(format!(
+            "You already have {} layouts of your own; remove one first.",
+            layouts::MAX_USER_LAYOUTS
+        ));
+    }
+    Ok(mine)
 }
 
 const LABEL_TINT_DARK: themes::Pairs = &[
@@ -320,6 +486,11 @@ pub fn apply_layout(l: &layouts::LayoutDef) {
         ("composer", l.composer.as_str()),
         ("usage", l.usage.as_str()),
         ("aside", if l.aside { "on" } else { "off" }),
+        ("aside-place", l.aside_place.as_str()),
+        ("surface", l.surface.as_str()),
+        ("rail", if l.rail_w < 56 { "slim" } else { "wide" }),
+        ("col-search", if l.column_search { "on" } else { "off" }),
+        ("list", if l.quiet_list() { "quiet" } else { "full" }),
     ] {
         let _ = el.set_attribute(&format!("data-{k}"), v);
     }

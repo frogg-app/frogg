@@ -1,42 +1,61 @@
-//! The Storage tool's "Clean up" pass (CCleaner-style): Analyse asks the host what it could
-//! free, groups it into categories with a size and a reason, and Clean selected removes the
-//! ticked ones. Built on two existing contracts, no daemon change:
+//! What the Storage tool's "Clean up" tab offers, read from the last scan (`state::disk`): groups
+//! of items, each with a size, when it was last used and whether it starts ticked. Clean selected
+//! removes the ticked ones:
 //!
-//! - `daemon.storage.preview_cleanup` with no targets: every safe worktree, build cache and the
-//!   Docker build cache, each re-validated on the host (`run_cleanup` removes them).
-//! - `daemon.storage.list`: Frogg-owned categories; `logs`, `tts_cache` and `temp` clean by
-//!   category (`daemon.storage.clean`), the rest are reported size-only.
-//!
-//! Worktree categories from `storage.list` are left out: the preview already itemises the
-//! worktrees it can remove safely, and counting both would double the total.
+//! - worktrees, build folders and the Docker build cache through `daemon.storage.run_cleanup`,
+//!   which checks each again just before it goes;
+//! - Frogg's own `logs`, `tts_cache` and `temp` through `daemon.storage.clean`, by category.
 
 use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{json, Value};
 
-use super::checkout::{detached, err_text};
-use super::disk::{Preview, PreviewItem, Target, CLEAN_TIMEOUT_MS};
+use super::checkout::detached;
+use super::disk::{self, Removed, Report, Target};
 
-/// How a group is removed.
+/// An open worktree's build folders start ticked once nobody has used it for this long.
+const UNUSED_MS: f64 = 2.0 * 86_400_000.0;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum How {
-    /// `daemon.storage.run_cleanup` with these targets.
-    Targets(Vec<Target>),
+    /// `daemon.storage.run_cleanup`.
+    Target(Target),
     /// `daemon.storage.clean` for this category id.
-    Category(String),
+    Category(&'static str),
 }
 
-/// One cleanable category in the Analyse results.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    /// Its path, or the category's id.
+    pub key: String,
+    pub name: String,
+    /// Where it is, or what is special about it.
+    pub note: String,
+    pub bytes: f64,
+    pub last_used: Option<f64>,
+    /// Starts ticked.
+    pub advised: bool,
+    pub how: How,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Group {
     pub id: &'static str,
     pub label: &'static str,
     pub why: &'static str,
+    /// Largest first.
+    pub items: Vec<Item>,
+}
+
+/// Something the scan found that stays, and why.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Kept {
+    pub path: String,
     pub bytes: f64,
-    pub count: usize,
-    pub how: How,
+    pub reason: String,
 }
 
 /// A Frogg-owned area the host only measures.
@@ -47,14 +66,10 @@ pub struct Owned {
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct Analysis {
-    pub at: f64,
+pub struct Offer {
     pub groups: Vec<Group>,
-    /// Candidates the host refused, with the reason code.
-    pub kept: Vec<PreviewItem>,
+    pub kept: Vec<Kept>,
     pub owned: Vec<Owned>,
-    /// Part of the analysis that failed (the rest still shows).
-    pub errors: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -64,64 +79,51 @@ pub struct Outcome {
     pub failed: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum Phase {
-    Idle,
-    Analysing,
-    Ready,
-    Cleaning,
-}
-
-#[derive(Clone, Copy)]
-pub struct Cleaner {
-    pub phase: RwSignal<Phase>,
-    pub analysis: RwSignal<Option<Analysis>>,
-    /// Group ids ticked for Clean selected.
-    pub picked: RwSignal<Vec<&'static str>>,
-    pub outcome: RwSignal<Option<Outcome>>,
-    pub error: RwSignal<Option<String>>,
-}
-
 /// The group definitions, in display order: (id, label, why).
-const GROUPS: [(&str, &str, &str); 7] = [
+const GROUPS: [(&str, &str, &str); 8] = [
+    (
+        "target",
+        "Rust build output",
+        "target folders. The next cargo build makes them again.",
+    ),
+    (
+        "node_modules",
+        "node_modules",
+        "Installed packages. The next npm install brings them back.",
+    ),
     (
         "worktrees",
         "Finished worktrees",
-        "Merged, no uncommitted changes and not in use. Checkouts are deleted; branches stay.",
+        "Merged, nothing uncommitted and not in use. Branches stay.",
     ),
     (
-        "target",
-        "Rust build outputs",
-        "target/ folders beside a Cargo.toml in idle checkouts. Rebuilt on the next cargo build.",
-    ),
-    (
-        "node_modules",
-        "node_modules",
-        "Installed packages in idle checkouts. Restored by the next npm install.",
+        "unmerged",
+        "Unmerged worktrees",
+        "Nothing uncommitted and not in use, but not merged yet. The branch and its commits stay.",
     ),
     (
         "docker",
         "Docker build cache",
-        "Layers kept by docker builder. Pruned with docker builder prune; images stay.",
+        "Build layers nothing uses. Images, containers and volumes stay.",
     ),
     (
         "logs",
         "Old daemon logs",
-        "Rotated daemon logs. The live daemon.log is kept.",
+        "Rotated logs. The live daemon.log stays.",
     ),
     (
         "tts_cache",
         "Speech cache",
-        "Synthesised voice clips. Regenerated when read aloud again.",
+        "Voice clips. Made again when read aloud.",
     ),
     (
         "temp",
         "Temp leftovers",
-        "Scratch files from finished agent runs and interrupted imports in the temp folder.",
+        "Scratch files of finished agent runs and interrupted imports.",
     ),
 ];
 
-/// Size-only `storage.list` categories as words.
+/// Size-only areas as words.
 fn owned_label(id: &str) -> String {
     match id {
         "agents" => "Agent records (incl. archived)",
@@ -136,103 +138,205 @@ fn owned_label(id: &str) -> String {
     .to_owned()
 }
 
-fn group_of(i: &PreviewItem) -> &'static str {
-    match i.kind.as_str() {
-        "worktree" => "worktrees",
-        "docker_build_cache" => "docker",
-        _ if i.path.ends_with("/target") || i.path.ends_with("\\target") => "target",
-        _ => "node_modules",
+/// Whether `path` is `root` or below it.
+pub fn inside(path: &str, root: &str) -> bool {
+    path.strip_prefix(root)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
+}
+
+/// When a worktree, or a folder in it, was last used: its git activity or a chat there.
+fn last_used(r: &Report, root: &str) -> Option<f64> {
+    let git = r.worktrees.iter().filter(|w| w.path == root);
+    let chats = r.sessions.iter().filter(|s| inside(&s.cwd, root));
+    git.map(|w| w.last_activity_at)
+        .chain(chats.filter_map(|s| s.last_activity_at))
+        .filter(|t| *t > 0.0)
+        .reduce(f64::max)
+}
+
+/// Sorts the report into what can go, what stays and what is only measured.
+pub fn offer(r: &Report, now: f64) -> Offer {
+    let mut by_group: HashMap<&'static str, Vec<Item>> = HashMap::new();
+    let mut out = Offer::default();
+    let mut add = |id: &'static str, item: Item| by_group.entry(id).or_default().push(item);
+
+    for w in &r.worktrees {
+        if !w.cleanable && !w.branch_kept {
+            out.kept.push(Kept {
+                path: w.path.clone(),
+                // Its build folders are counted on their own.
+                bytes: (w.bytes - w.build_cache_bytes).max(0.0),
+                reason: match w.clean_blocked_reason.as_deref().unwrap_or("") {
+                    "in_use" => "open in Frogg: archive its session to remove it".into(),
+                    "uncommitted" => match w.uncommitted_count {
+                        1 => "1 uncommitted change".into(),
+                        n => format!("{n} uncommitted changes"),
+                    },
+                    other => disk::reason_text(other).into(),
+                },
+            });
+            continue;
+        }
+        add(
+            if w.cleanable { "worktrees" } else { "unmerged" },
+            Item {
+                key: w.path.clone(),
+                name: disk::tail(&w.path).to_owned(),
+                note: w.branch.clone().unwrap_or_else(|| "detached".into()),
+                bytes: w.bytes,
+                last_used: last_used(r, &w.path),
+                advised: w.cleanable,
+                how: How::Target(w.target()),
+            },
+        );
     }
-}
-
-fn inside(path: &str, root: &str) -> bool {
-    path.len() > root.len()
-        && path.starts_with(root)
-        && matches!(path.as_bytes()[root.len()], b'/' | b'\\')
-}
-
-/// Folds the preview and the owned-storage list into groups. Build caches inside a worktree
-/// that is itself removable go with the worktree, so nothing is counted twice.
-pub fn build(preview: Option<&Preview>, list: Option<&Value>) -> Analysis {
-    let mut a = Analysis::default();
-    let items = preview.map(|p| p.items.as_slice()).unwrap_or_default();
-    let trees: Vec<&str> = items
-        .iter()
-        .filter(|i| i.safe && i.kind == "worktree")
-        .map(|i| i.path.as_str())
-        .collect();
-    let mut targets: Vec<(&'static str, f64, Target)> = vec![];
-    for i in items {
-        if !i.safe {
-            a.kept.push(i.clone());
-        } else if i.kind == "worktree" || !trees.iter().any(|t| inside(&i.path, t)) {
-            if i.kind == "docker_build_cache" && i.bytes <= 0.0 {
-                continue;
-            }
-            targets.push((group_of(i), i.bytes, i.target()));
+    for c in &r.build_caches {
+        // One in a finished worktree goes with it.
+        let finished = |w: &disk::Worktree| w.cleanable && inside(&c.path, &w.path);
+        if r.worktrees.iter().any(finished) {
+            continue;
+        }
+        if c.in_use && !c.idle {
+            out.kept.push(Kept {
+                path: c.path.clone(),
+                bytes: c.bytes,
+                reason: "something is using it".into(),
+            });
+            continue;
+        }
+        let root = c.worktree_path.as_deref().or(c.project_root.as_deref());
+        let used = root.and_then(|p| last_used(r, p));
+        let tree = root.map(disk::tail).unwrap_or_default();
+        let sub = root
+            .and_then(|root| c.path.strip_prefix(root))
+            .and_then(|p| p.trim_start_matches(['/', '\\']).strip_suffix(&c.kind))
+            .map(|p| p.trim_end_matches(['/', '\\']))
+            .unwrap_or_default();
+        let mut note = vec![];
+        if !sub.is_empty() {
+            note.push(sub.to_owned());
+        }
+        if c.in_use {
+            note.push("open in Frogg, nothing running".into());
+        }
+        add(
+            if c.kind == "target" {
+                "target"
+            } else {
+                "node_modules"
+            },
+            Item {
+                key: c.path.clone(),
+                name: tree.to_owned(),
+                note: note.join(" · "),
+                bytes: c.bytes,
+                last_used: used,
+                advised: !c.in_use || used.is_some_and(|t| now - t >= UNUSED_MS),
+                how: How::Target(c.target()),
+            },
+        );
+    }
+    if let Some(d) = r.docker.as_ref().filter(|d| d.prunable() > 0.0) {
+        add(
+            "docker",
+            Item {
+                key: "docker".into(),
+                name: "docker builder prune".into(),
+                note: String::new(),
+                bytes: d.prunable(),
+                last_used: None,
+                advised: true,
+                how: How::Target(Target {
+                    kind: "docker_build_cache".into(),
+                    path: "docker".into(),
+                    ..Target::default()
+                }),
+            },
+        );
+    }
+    for a in &r.owned {
+        let cleanable = ["logs", "tts_cache", "temp"]
+            .into_iter()
+            .find(|id| *id == a.id && a.cleanable);
+        match cleanable {
+            Some(id) if a.reclaimable_bytes.unwrap_or(0.0) > 0.0 => add(
+                id,
+                Item {
+                    key: id.into(),
+                    name: a.path.clone().unwrap_or_default(),
+                    note: String::new(),
+                    bytes: a.reclaimable_bytes.unwrap_or(0.0),
+                    last_used: None,
+                    advised: true,
+                    how: How::Category(id),
+                },
+            ),
+            None if !a.cleanable && a.exists && a.bytes > 0.0 => out.owned.push(Owned {
+                label: owned_label(&a.id),
+                bytes: a.bytes,
+            }),
+            _ => {}
         }
     }
-    let cats: Vec<Value> = list
-        .and_then(|l| l.get("categories"))
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let num = |c: &Value, k: &str| c.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+
     for (id, label, why) in GROUPS {
-        let mine: Vec<&(&str, f64, Target)> = targets.iter().filter(|t| t.0 == id).collect();
-        if !mine.is_empty() {
-            a.groups.push(Group {
+        if let Some(mut items) = by_group.remove(id) {
+            items.sort_by(|a, b| b.bytes.total_cmp(&a.bytes));
+            out.groups.push(Group {
                 id,
                 label,
                 why,
-                bytes: mine.iter().map(|t| t.1).sum(),
-                count: mine.len(),
-                how: How::Targets(mine.iter().map(|t| t.2.clone()).collect()),
-            });
-            continue;
-        }
-        let Some(c) = cats
-            .iter()
-            .find(|c| c.get("id").and_then(Value::as_str) == Some(id))
-        else {
-            continue;
-        };
-        let reclaim = num(c, "reclaimableBytes");
-        if c.get("cleanable") == Some(&Value::Bool(true)) && reclaim > 0.0 {
-            a.groups.push(Group {
-                id,
-                label,
-                why,
-                bytes: reclaim,
-                count: 0,
-                how: How::Category(id.to_owned()),
+                items,
             });
         }
     }
-    for c in &cats {
-        let id = c.get("id").and_then(Value::as_str).unwrap_or_default();
-        let size_only = c.get("cleanable") != Some(&Value::Bool(true));
-        if size_only && c.get("exists") == Some(&Value::Bool(true)) && num(c, "bytes") > 0.0 {
-            a.owned.push(Owned {
-                label: owned_label(id),
-                bytes: num(c, "bytes"),
-            });
-        }
-    }
-    a.owned.sort_by(|x, y| y.bytes.total_cmp(&x.bytes));
-    a
+    out.kept.sort_by(|a, b| b.bytes.total_cmp(&a.bytes));
+    out.owned.sort_by(|a, b| b.bytes.total_cmp(&a.bytes));
+    out
+}
+
+/// `items` without those inside a worktree that is among them: it takes them along.
+pub fn distinct(items: Vec<Item>) -> Vec<Item> {
+    let trees: HashSet<String> = items
+        .iter()
+        .filter(|i| matches!(&i.how, How::Target(t) if t.kind == "worktree"))
+        .map(|i| i.key.clone())
+        .collect();
+    items
+        .into_iter()
+        .filter(|i| trees.contains(&i.key) || !trees.iter().any(|t| inside(&i.key, t)))
+        .collect()
+}
+
+pub fn bytes_of(items: &[Item]) -> f64 {
+    items.iter().map(|i| i.bytes).sum()
+}
+
+/// Everything that can go, in bytes.
+pub fn reclaimable(r: &Report, now: f64) -> f64 {
+    let all = offer(r, now).groups.into_iter().flat_map(|g| g.items);
+    bytes_of(&distinct(all.collect()))
+}
+
+#[derive(Clone, Copy)]
+pub struct Cleaner {
+    /// Ticks the user changed, by item key; the rest are as advised.
+    ticks: RwSignal<HashMap<String, bool>>,
+    /// Groups whose items are shown.
+    pub open: RwSignal<HashSet<&'static str>>,
+    pub cleaning: RwSignal<bool>,
+    pub outcome: RwSignal<Option<Outcome>>,
+    pub error: RwSignal<Option<String>>,
 }
 
 thread_local! {
     static STORE: Cell<Option<Cleaner>> = const { Cell::new(None) };
-    static SEQ: Cell<u64> = const { Cell::new(0) };
 }
 
 fn reset(c: Cleaner) {
-    SEQ.with(|q| q.set(q.get() + 1));
-    c.phase.set(Phase::Idle);
-    c.analysis.set(None);
-    c.picked.set(vec![]);
+    c.ticks.set(HashMap::new());
+    c.open.set(HashSet::new());
+    c.cleaning.set(false);
     c.outcome.set(None);
     c.error.set(None);
 }
@@ -243,9 +347,9 @@ pub fn store() -> Cleaner {
     }
     let s = detached(
         || Cleaner {
-            phase: RwSignal::new(Phase::Idle),
-            analysis: RwSignal::new(None),
-            picked: RwSignal::new(vec![]),
+            ticks: RwSignal::new(HashMap::new()),
+            open: RwSignal::new(HashSet::new()),
+            cleaning: RwSignal::new(false),
             outcome: RwSignal::new(None),
             error: RwSignal::new(None),
         },
@@ -255,225 +359,89 @@ pub fn store() -> Cleaner {
     s
 }
 
-fn mock() -> bool {
-    super::disk::mock_mode()
-}
-
-async fn list_owned(c: &frogg_client_core::DaemonClient) -> Result<Value, String> {
-    super::config::call(
-        c,
-        "daemon.storage.list.request",
-        json!({ "refresh": true }),
-        "daemon.storage.list.response",
-        Some(300_000),
-    )
-    .await
-}
-
-async fn preview_all(c: &frogg_client_core::DaemonClient) -> Result<Preview, String> {
-    let v = c
-        .storage_preview_cleanup(None, Some(CLEAN_TIMEOUT_MS))
-        .await
-        .map_err(err_text)?;
-    let p: Preview = serde_json::from_value(v).map_err(err_text)?;
-    match p.error.clone() {
-        Some(e) => Err(e),
-        None => Ok(p),
-    }
-}
-
 impl Cleaner {
-    pub fn busy(self) -> bool {
-        matches!(self.phase.get(), Phase::Analysing | Phase::Cleaning)
+    /// Whether an item is ticked (reactive).
+    pub fn is_on(self, i: &Item) -> bool {
+        self.ticks
+            .with(|t| t.get(&i.key).copied().unwrap_or(i.advised))
     }
 
-    /// Asks the host what it could free. Every group starts ticked.
-    pub fn analyse(self) {
-        if matches!(
-            self.phase.get_untracked(),
-            Phase::Analysing | Phase::Cleaning
-        ) {
-            return;
-        }
-        let seq = SEQ.with(|q| {
-            q.set(q.get() + 1);
-            q.get()
+    pub fn tick(self, items: &[Item], on: bool) {
+        self.ticks
+            .update(|t| t.extend(items.iter().map(|i| (i.key.clone(), on))));
+    }
+
+    /// Back to what Frogg advises.
+    pub fn advise(self) {
+        self.ticks.set(HashMap::new());
+    }
+
+    pub fn toggle_open(self, id: &'static str) {
+        self.open.update(|o| {
+            if !o.remove(id) {
+                o.insert(id);
+            }
         });
-        self.phase.set(Phase::Analysing);
-        self.error.set(None);
-        if mock() {
-            let p = super::disk_mock::preview(None, None);
-            let a = build(Some(&p), Some(&super::disk_mock::owned_list()));
-            set_timeout(
-                move || {
-                    if SEQ.with(|q| q.get()) == seq {
-                        self.done_analysing(a);
-                    }
-                },
-                std::time::Duration::from_millis(900),
-            );
+    }
+
+    /// The ticked items of `offer`, each byte once (reactive).
+    pub fn chosen(self, offer: &Offer) -> Vec<Item> {
+        let all = offer.groups.iter().flat_map(|g| &g.items);
+        distinct(all.filter(|i| self.is_on(i)).cloned().collect())
+    }
+
+    /// Removes `items` as a background job, then scans again. The tab can be left meanwhile; a
+    /// toast reports the result.
+    pub fn clean(self, items: Vec<Item>) {
+        if items.is_empty() || self.cleaning.get_untracked() || super::disk_job::running() {
             return;
         }
-        let c = match super::config::need() {
-            Ok(c) => c,
-            Err(e) => {
-                self.phase.set(Phase::Idle);
-                self.error.set(Some(e));
-                return;
+        self.outcome.set(None);
+        self.error.set(None);
+        let client = if disk::mock_mode() {
+            None
+        } else {
+            match super::config::need() {
+                Ok(c) => Some(c),
+                Err(e) => return self.error.set(Some(e)),
             }
         };
-        let scan = super::disk::available();
-        spawn_local(async move {
-            let (p, l) = futures::join!(
-                async {
-                    if scan {
-                        preview_all(&c).await.map(Some)
-                    } else {
-                        Ok(None)
-                    }
-                },
-                list_owned(&c)
-            );
-            if SEQ.with(|q| q.get()) != seq {
-                return;
-            }
-            let mut errors = vec![];
-            let p = p.unwrap_or_else(|e| {
-                errors.push(format!("Worktrees and build caches: {e}"));
-                None
-            });
-            let l = l
-                .map_err(|e| errors.push(format!("Frogg-owned storage: {e}")))
-                .ok();
-            if p.is_none() && l.is_none() {
-                self.phase.try_set(Phase::Idle);
-                self.error.try_set(Some(errors.join(" · ")));
-                return;
-            }
-            let mut a = build(p.as_ref(), l.as_ref());
-            a.errors = errors;
-            self.done_analysing(a);
-        });
-    }
-
-    fn done_analysing(self, mut a: Analysis) {
-        a.at = js_sys::Date::now();
-        self.picked.try_set(a.groups.iter().map(|g| g.id).collect());
-        self.analysis.try_set(Some(a));
-        self.phase.try_set(Phase::Ready);
-    }
-
-    pub fn toggle(self, id: &'static str) {
-        self.picked
-            .update(|p| match p.iter().position(|x| *x == id) {
-                Some(i) => {
-                    p.remove(i);
-                }
-                None => p.push(id),
-            });
-    }
-
-    /// The ticked groups.
-    pub fn chosen(self) -> Vec<Group> {
-        let picked = self.picked.get();
-        self.analysis
-            .with(|a| {
-                a.as_ref().map(|a| {
-                    a.groups
-                        .iter()
-                        .filter(|g| picked.contains(&g.id))
-                        .cloned()
-                        .collect()
-                })
-            })
-            .unwrap_or_default()
-    }
-
-    /// Removes the ticked groups (each item re-checked on the host) as a background job, then
-    /// analyses again. The tab can be left; a toast reports the result.
-    pub fn clean(self) {
-        let groups = self.chosen();
-        if groups.is_empty()
-            || self.phase.get_untracked() != Phase::Ready
-            || super::disk_job::running()
-        {
-            return;
-        }
-        self.phase.set(Phase::Cleaning);
-        self.outcome.set(None);
-        let targets: Vec<Target> = groups
-            .iter()
-            .filter_map(|g| match &g.how {
-                How::Targets(t) => Some(t.clone()),
-                How::Category(_) => None,
-            })
-            .flatten()
-            .collect();
-        let cats: Vec<&Group> = groups
-            .iter()
-            .filter(|g| matches!(g.how, How::Category(_)))
-            .collect();
-        super::disk_job::start(targets.len() + cats.len());
-        if mock() {
+        self.cleaning.set(true);
+        super::disk_job::start(items.len());
+        let Some(c) = client else {
+            let removed: Vec<Removed> = items.iter().map(Item::removed).collect();
             let o = Outcome {
-                freed: groups.iter().map(|g| g.bytes).sum(),
-                removed: groups.iter().map(|g| g.count.max(1)).sum(),
+                freed: bytes_of(&items),
+                removed: items.len(),
                 failed: vec![],
             };
-            let steps = groups
-                .iter()
-                .flat_map(|g| {
-                    let n = g.count.max(1);
-                    (0..n).map(move |i| (format!("{} {}/{n}", g.label, i + 1), g.bytes / n as f64))
-                })
-                .collect();
-            super::disk_job::simulate(steps, move || {
-                self.analysis.update(|a| {
-                    if let Some(a) = a {
-                        a.groups.retain(|g| !groups.iter().any(|x| x.id == g.id));
-                    }
-                });
-                self.picked.set(vec![]);
-                self.cleaned(o);
-            });
+            let steps = items.iter().map(|i| (i.name.clone(), i.bytes)).collect();
+            super::disk_job::simulate(steps, move || self.cleaned(o, &removed));
             return;
-        }
-        let c = match super::config::need() {
-            Ok(c) => c,
-            Err(e) => {
-                super::disk_job::finish(0.0, 0, 0, None, false);
-                self.phase.set(Phase::Ready);
-                self.error.set(Some(e));
-                return;
-            }
         };
-        let cats: Vec<(String, &'static str)> = cats
-            .iter()
-            .filter_map(|g| match &g.how {
-                How::Category(id) => Some((id.clone(), g.label)),
-                How::Targets(_) => None,
-            })
-            .collect();
+        let (mut targets, mut categories) = (vec![], vec![]);
+        for i in &items {
+            match &i.how {
+                How::Target(t) => targets.push(t.clone()),
+                How::Category(id) => categories.push((*id, i.removed())),
+            }
+        }
         spawn_local(async move {
             let mut o = Outcome::default();
+            let mut gone = vec![];
             if !targets.is_empty() {
-                match super::disk_job::run_targets(&c, &targets).await {
-                    Ok(r) if r.error.is_none() => {
-                        o.freed += r.bytes_freed;
-                        o.removed += r.removed.len();
-                        o.failed.extend(r.skipped.iter().map(|s| {
-                            format!(
-                                "{}: {}",
-                                super::disk::tail(&s.path),
-                                super::disk::reason_text(&s.reason)
-                            )
-                        }));
-                    }
-                    Ok(r) => o.failed.push(r.error.unwrap_or_default()),
-                    Err(e) => o.failed.push(e),
-                }
+                let r = super::disk_job::run_targets(&c, &targets).await;
+                o.freed += r.bytes_freed;
+                o.removed += r.removed.len();
+                o.failed.extend(r.skipped.iter().map(|s| {
+                    let name = super::disk_job::label_of(&s.path);
+                    format!("{name}: {}", disk::reason_text(&s.reason))
+                }));
+                o.failed.extend(r.error);
+                gone = r.removed;
             }
-            for (id, label) in cats {
+            for (id, removed) in categories {
+                let label = GROUPS.iter().find(|g| g.0 == id).map_or(id, |g| g.1);
                 super::disk_job::set_current(Some(label.to_owned()));
                 let res = super::config::call(
                     &c,
@@ -488,6 +456,7 @@ impl Cleaner {
                         let freed = v["bytesFreed"].as_f64().unwrap_or(0.0);
                         o.freed += freed;
                         o.removed += v["removedCount"].as_f64().unwrap_or(0.0) as usize;
+                        gone.push(removed);
                         super::disk_job::step(freed, true, None);
                     }
                     Err(e) => {
@@ -496,13 +465,11 @@ impl Cleaner {
                     }
                 }
             }
-            self.cleaned(o);
-            super::disk::store().load_status();
-            self.analyse();
+            self.cleaned(o, &gone);
         });
     }
 
-    fn cleaned(self, o: Outcome) {
+    fn cleaned(self, o: Outcome, gone: &[Removed]) {
         let all_failed = o.removed == 0 && !o.failed.is_empty();
         super::disk_job::finish(
             o.freed,
@@ -512,73 +479,165 @@ impl Cleaner {
             true,
         );
         self.outcome.try_set(Some(o));
-        self.phase.try_set(Phase::Ready);
+        self.ticks.try_set(HashMap::new());
+        self.cleaning.try_set(false);
+        disk::store().after_clean(gone);
     }
+}
+
+impl Item {
+    fn removed(&self) -> Removed {
+        Removed {
+            kind: match &self.how {
+                How::Target(t) => t.kind.clone(),
+                How::Category(_) => "category".into(),
+            },
+            path: self.key.clone(),
+            bytes: self.bytes,
+        }
+    }
+}
+
+/// Frogg's own areas from a daemon whose scan leaves them out.
+pub(super) async fn list_owned(c: &frogg_client_core::DaemonClient) -> Result<Value, String> {
+    let list = super::config::call(
+        c,
+        "daemon.storage.list.request",
+        json!({ "refresh": true }),
+        "daemon.storage.list.response",
+        Some(300_000),
+    )
+    .await?;
+    Ok(list["categories"].clone())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn item(kind: &str, path: &str, bytes: f64, safe: bool) -> PreviewItem {
-        PreviewItem {
-            kind: kind.into(),
-            path: path.into(),
-            bytes,
-            safe,
-            reason: (!safe).then(|| "in_use".into()),
-        }
+    const DAY: f64 = 86_400_000.0;
+    const NOW: f64 = 100.0 * DAY;
+
+    fn report() -> Report {
+        let tree = |path: &str, idle: f64, blocked: Option<&str>, kept: bool| {
+            json!({ "path": path, "branch": "b", "bytes": 10, "buildCacheBytes": 6,
+                    "lastActivityAt": NOW - idle * DAY, "cleanable": blocked.is_none(),
+                    "cleanBlockedReason": blocked, "branchKept": kept, "uncommittedCount": 2 })
+        };
+        let cache = |tree: &str, kind: &str, in_use: bool, idle: bool| {
+            json!({ "path": format!("{tree}/{kind}"), "kind": kind, "bytes": 6,
+                    "worktreePath": tree, "inUse": in_use, "idle": idle })
+        };
+        serde_json::from_value(json!({
+            "worktrees": [
+                tree("/w/done", 9.0, None, false),
+                tree("/w/open", 5.0, Some("in_use"), false),
+                tree("/w/today", 0.1, Some("in_use"), false),
+                tree("/w/busy", 0.0, Some("in_use"), false),
+                tree("/w/branch", 9.0, Some("unmerged"), true),
+                tree("/w/dirty", 9.0, Some("uncommitted"), false),
+            ],
+            "buildCaches": [
+                cache("/w/done", "target", false, false),
+                cache("/w/open", "target", true, true),
+                cache("/w/today", "target", true, true),
+                cache("/w/busy", "target", true, false),
+                cache("/w/branch", "node_modules", false, false),
+            ],
+            "docker": { "buildCacheBytes": 50, "buildCachePrunableBytes": 5 },
+            "owned": [
+                { "id": "logs", "exists": true, "bytes": 50, "cleanable": true, "reclaimableBytes": 20 },
+                { "id": "tts_cache", "exists": true, "bytes": 5, "cleanable": true, "reclaimableBytes": 0 },
+                { "id": "worktrees", "exists": true, "bytes": 99, "cleanable": true, "reclaimableBytes": 99 },
+                { "id": "models", "exists": true, "bytes": 70, "cleanable": false },
+            ],
+        }))
+        .unwrap()
     }
 
     #[test]
-    fn groups_preview_and_list_without_double_counting() {
-        let p = Preview {
-            items: vec![
-                item("worktree", "/w/a", 10.0, true),
-                item("build_cache", "/w/a/target", 6.0, true),
-                item("build_cache", "/w/b/target", 4.0, true),
-                item("build_cache", "/w/b/node_modules", 3.0, true),
-                item("build_cache", "/w/c/node_modules", 9.0, false),
-                item("docker_build_cache", "docker", 0.0, true),
-            ],
-            total_bytes: 0.0,
-            error: None,
-        };
-        let l = json!({ "categories": [
-            { "id": "logs", "exists": true, "bytes": 50, "cleanable": true, "reclaimableBytes": 20 },
-            { "id": "tts_cache", "exists": true, "bytes": 5, "cleanable": true, "reclaimableBytes": 0 },
-            { "id": "worktrees", "exists": true, "bytes": 99, "cleanable": true, "reclaimableBytes": 99 },
-            { "id": "daemon_versions", "exists": true, "bytes": 70, "cleanable": false },
-            { "id": "agents", "exists": true, "bytes": 0, "cleanable": false },
-        ]});
-        let a = build(Some(&p), Some(&l));
-        let ids: Vec<_> = a.groups.iter().map(|g| (g.id, g.bytes)).collect();
-        // /w/a/target goes with its worktree; the list's worktree category is not added on top;
-        // an empty docker cache and a zero speech cache are left out.
+    fn the_report_sorts_into_what_goes_and_what_stays() {
+        let o = offer(&report(), NOW);
+        let got: Vec<(&str, Vec<(&str, bool)>)> = o
+            .groups
+            .iter()
+            .map(|g| {
+                let items = g.items.iter().map(|i| (i.key.as_str(), i.advised));
+                (g.id, items.collect())
+            })
+            .collect();
         assert_eq!(
-            ids,
+            got,
             vec![
-                ("worktrees", 10.0),
-                ("target", 4.0),
-                ("node_modules", 3.0),
-                ("logs", 20.0)
+                (
+                    "target",
+                    vec![("/w/open/target", true), ("/w/today/target", false)]
+                ),
+                ("node_modules", vec![("/w/branch/node_modules", true)]),
+                ("worktrees", vec![("/w/done", true)]),
+                ("unmerged", vec![("/w/branch", false)]),
+                ("docker", vec![("docker", true)]),
+                ("logs", vec![("logs", true)]),
             ]
         );
-        assert_eq!(a.kept.len(), 1);
+        let kept: Vec<&str> = o.kept.iter().map(|k| k.path.as_str()).collect();
         assert_eq!(
-            a.owned,
-            vec![Owned {
-                label: "Daemon versions".into(),
-                bytes: 70.0
-            }]
+            kept,
+            [
+                "/w/busy/target",
+                "/w/open",
+                "/w/today",
+                "/w/busy",
+                "/w/dirty"
+            ]
         );
-        assert_eq!(a.groups[3].how, How::Category("logs".into()));
+        assert_eq!(o.kept[4].reason, "2 uncommitted changes");
+        assert_eq!(o.owned[0].label, "Speech models");
+        assert_eq!(o.owned.len(), 1);
+    }
+
+    #[test]
+    fn targets_ask_for_no_more_than_they_need() {
+        let o = offer(&report(), NOW);
+        let sent = |key: &str| {
+            let item = o.groups.iter().flat_map(|g| &g.items);
+            match &item.clone().find(|i| i.key == key).unwrap().how {
+                How::Target(t) => serde_json::to_value(t).unwrap(),
+                How::Category(_) => Value::Null,
+            }
+        };
+        assert_eq!(
+            sent("/w/done"),
+            json!({ "kind": "worktree", "path": "/w/done" })
+        );
+        assert_eq!(sent("/w/branch")["allowUnmerged"], true);
+        assert_eq!(sent("/w/open/target")["allowOpen"], true);
+        assert!(sent("/w/branch/node_modules").get("allowOpen").is_none());
+    }
+
+    #[test]
+    fn a_worktree_takes_its_build_folders_along() {
+        let o = offer(&report(), NOW);
+        let all: Vec<Item> = o.groups.into_iter().flat_map(|g| g.items).collect();
+        let keys: Vec<String> = distinct(all).into_iter().map(|i| i.key).collect();
+        assert!(keys.contains(&"/w/branch".to_owned()));
+        assert!(!keys.contains(&"/w/branch/node_modules".to_owned()));
+        // target 6+6, worktrees 10+10, docker 5, logs 20.
+        assert_eq!(reclaimable(&report(), NOW), 57.0);
+    }
+
+    #[test]
+    fn an_older_daemon_offers_only_what_is_not_in_use() {
+        let mut r = report();
+        r.build_caches.iter_mut().for_each(|c| c.idle = false);
+        let o = offer(&r, NOW);
+        assert!(o.groups.iter().all(|g| g.id != "target"));
     }
 
     #[test]
     fn inside_needs_a_separator() {
         assert!(inside("/w/a/target", "/w/a"));
         assert!(!inside("/w/ab/target", "/w/a"));
-        assert!(!inside("/w/a", "/w/a"));
+        assert!(inside("/w/a", "/w/a"));
     }
 }

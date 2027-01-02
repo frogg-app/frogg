@@ -281,13 +281,17 @@ export async function verifyReleasePayloads(descriptor, directory) {
     await adapter.verifyPayloads(update, directory);
 }
 
+// Only the fields the checks read: the whole list is past 16 MB and grows with every release.
+const RELEASE_FIELDS =
+  "{tag_name, draft, prerelease, assets: [.assets[] | {name, state, size, digest}]}";
+
 export function listReleases(gh, repo) {
   const output = gh([
     "api",
     "--paginate",
     `repos/${repo}/releases?per_page=100`,
     "--jq",
-    ".[] | @json",
+    `.[] | ${RELEASE_FIELDS} | @json`,
   ]);
   return output.trim()
     ? output

@@ -44,14 +44,12 @@ const SIZE_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 const REPORT_REUSE: Duration = Duration::from_secs(10 * 60);
 const RECENT_ACTIVITY_MS: i64 = 30 * 60 * 1000;
 const GIT_STATE_DEADLINE: Duration = Duration::from_secs(90);
-const MEASURE_CONCURRENCY: usize = 4;
 const DESCRIBE_CONCURRENCY: usize = 6;
-const GIT_CONCURRENCY: usize = 3;
 const CACHE_SEARCH_DEPTH: usize = 4;
 const CACHE_SEARCH_MAX_DIRS: usize = 5_000;
 const SQUASH_MAX_AHEAD: i64 = 200;
 const SQUASH_MAX_BASE_COMMITS: usize = 500;
-const DOCKER_TIMEOUT: Duration = Duration::from_secs(15);
+const DOCKER_TIMEOUT: Duration = Duration::from_secs(60);
 
 const KINDS: [&str; 5] = [
     "daemon.storage.get_status.request",
@@ -99,17 +97,20 @@ pub fn claims(message: &Value) -> bool {
     }
 }
 
-/// `mapLimit`: runs `futs` at most `n` at a time, results in order.
+/// Runs `futs` at most `n` at a time, results in order. One that takes long holds up no other.
 async fn bounded<F: Future>(futs: Vec<F>, n: usize) -> Vec<F::Output> {
-    let mut out = Vec::with_capacity(futs.len());
-    let mut it = futs.into_iter();
-    loop {
-        let chunk: Vec<F> = it.by_ref().take(n).collect();
-        if chunk.is_empty() {
-            return out;
-        }
-        out.extend(join_all(chunk).await);
-    }
+    let slots = tokio::sync::Semaphore::new(n);
+    let slots = &slots;
+    join_all(futs.into_iter().map(|f| async move {
+        let _slot = slots.acquire().await;
+        f.await
+    }))
+    .await
+}
+
+/// How many trees are measured, and how many have their git state read, at once.
+fn scan_width() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| (n.get() / 2).clamp(2, 8))
 }
 
 // ---- inputs ----------------------------------------------------------------
@@ -480,10 +481,14 @@ pub async fn handle_with(message: &Value, deps: &Deps, push: &mpsc::Sender<Value
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Target {
     pub kind: String,
     pub path: String,
+    /// A build folder whose worktree is open, as long as nothing runs there.
+    pub allow_open: bool,
+    /// A worktree whose branch is not merged. The branch stays, and its commits with it.
+    pub allow_unmerged: bool,
 }
 
 fn parse_targets(v: Option<&Value>) -> Option<Vec<Target>> {
@@ -493,6 +498,8 @@ fn parse_targets(v: Option<&Value>) -> Option<Vec<Target>> {
             .map(|t| Target {
                 kind: t["kind"].as_str().unwrap_or_default().to_string(),
                 path: t["path"].as_str().unwrap_or_default().to_string(),
+                allow_open: t["allowOpen"] == true,
+                allow_unmerged: t["allowUnmerged"] == true,
             })
             .collect(),
     )
@@ -669,6 +676,22 @@ fn cached_size(target: &Path) -> Option<u64> {
         .map(|e| e.bytes)
 }
 
+fn remember_size(target: &Path, bytes: u64) {
+    let mtime = std::fs::metadata(target).map_or(-1, |m| mtime_ms(&m));
+    let mut map = sizes().lock().unwrap();
+    if map.len() > 10_000 {
+        map.clear();
+    }
+    map.insert(
+        target.to_path_buf(),
+        SizeEntry {
+            at: Instant::now(),
+            bytes,
+            mtime,
+        },
+    );
+}
+
 pub(super) fn forget_size(target: &Path) {
     sizes()
         .lock()
@@ -724,18 +747,7 @@ pub(super) async fn size_of(target: &Path, refresh: bool) -> u64 {
         }
     }
     let bytes = measure_bytes(target).await;
-    let mut map = sizes().lock().unwrap();
-    if map.len() > 10_000 {
-        map.clear();
-    }
-    map.insert(
-        target.to_path_buf(),
-        SizeEntry {
-            at: Instant::now(),
-            bytes,
-            mtime,
-        },
-    );
+    remember_size(target, bytes);
     bytes
 }
 
@@ -964,8 +976,8 @@ async fn uncommitted_count(worktree: &Path) -> i64 {
     }
 }
 
-/// `git <args> | git patch-id --stable`, the ids only.
-async fn patch_ids(cwd: &str, args: &[&str]) -> Vec<String> {
+/// `git <args> | git patch-id --stable`: (patch id, commit). None when it could not be read.
+async fn patch_ids(cwd: &str, args: &[&str]) -> Option<Vec<(String, String)>> {
     let work = async {
         let mut full = vec!["--no-pager"];
         full.extend_from_slice(args);
@@ -977,7 +989,8 @@ async fn patch_ids(cwd: &str, args: &[&str]) -> Vec<String> {
             .kill_on_drop(true)
             .output()
             .await
-            .ok()?;
+            .ok()
+            .filter(|o| o.status.success())?;
         let args = ["patch-id", "--stable"];
         let mut child = super::git_guard::command_async(Path::new(cwd), &args, false)
             .await
@@ -995,70 +1008,139 @@ async fn patch_ids(cwd: &str, args: &[&str]) -> Vec<String> {
         });
         let out = child.wait_with_output().await.ok()?;
         let _ = writer.await;
-        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
     };
     let out = tokio::time::timeout(Duration::from_secs(30), work)
         .await
         .ok()
-        .flatten()
-        .unwrap_or_default();
-    out.lines()
-        .filter_map(|l| l.split(' ').next())
-        .filter(|id| !id.is_empty())
-        .map(str::to_owned)
-        .collect()
+        .flatten()?;
+    let pairs = out.lines().filter_map(|l| l.split_once(' '));
+    Some(
+        pairs
+            .map(|(id, commit)| (id.to_owned(), commit.trim().to_owned()))
+            .collect(),
+    )
 }
 
-/// Upstream patch ids per `<base>..<ref>` range, shared across one report's heads.
-pub(super) type UpstreamPatchIds = Mutex<HashMap<String, Vec<String>>>;
+/// The commits that made each patch, by patch id.
+type Patches = HashMap<String, Vec<String>>;
+type SharedPatches = Arc<tokio::sync::OnceCell<Arc<Patches>>>;
 
-pub(super) async fn is_squash_or_rebase_merged(
-    repo: &str,
-    head: &str,
-    r: &str,
-    cache: Option<&UpstreamPatchIds>,
-) -> bool {
-    let base = match git::run(repo, &["merge-base", r, head], GIT_PROBE).await {
-        Ok(o) if o.code == 0 => o.stdout.trim().to_string(),
-        _ => return false,
+/// The patches of the newest commits behind `tip`. Reading them takes seconds and every branch of
+/// a repository is held against the same few tips, so each tip is read once.
+async fn upstream_patches(repo: &str, tip: &str) -> Option<Arc<Patches>> {
+    static READ: std::sync::OnceLock<Mutex<HashMap<(String, String), SharedPatches>>> =
+        std::sync::OnceLock::new();
+    let cell = {
+        let mut read = READ.get_or_init(Mutex::default).lock().unwrap();
+        if read.len() > 64 {
+            read.clear();
+        }
+        let key = (repo.to_owned(), tip.to_owned());
+        read.entry(key).or_default().clone()
     };
-    if base.is_empty() {
+    let load = || async {
+        let max = format!("--max-count={SQUASH_MAX_BASE_COMMITS}");
+        let pairs = patch_ids(repo, &["log", "-p", "--no-merges", &max, tip])
+            .await
+            .ok_or(())?;
+        let mut patches = Patches::new();
+        for (id, commit) in pairs {
+            patches.entry(id).or_default().push(commit);
+        }
+        Ok::<_, ()>(Arc::new(patches))
+    };
+    cell.get_or_try_init(load).await.ok().cloned()
+}
+
+/// Whether `head`'s changes are in `r` under other commits. Two commits never change, so the
+/// answer for a pair is kept; what could not be read counts as not merged and is asked again.
+pub(super) async fn is_squash_or_rebase_merged(repo: &str, head: &str, r: &str) -> bool {
+    static KNOWN: std::sync::OnceLock<Mutex<HashMap<[String; 3], bool>>> =
+        std::sync::OnceLock::new();
+    let commit = |name: &str| {
+        let spec = format!("{name}^{{commit}}");
+        async move {
+            git::run(
+                repo,
+                &["rev-parse", "--verify", "--quiet", &spec],
+                GIT_PROBE,
+            )
+            .await
+            .ok()
+            .filter(|o| o.code == 0)
+            .map(|o| o.stdout.trim().to_owned())
+        }
+    };
+    let (Some(head), Some(tip)) = (commit(head).await, commit(r).await) else {
         return false;
+    };
+    let key = [repo.to_owned(), head.clone(), tip.clone()];
+    let known = KNOWN.get_or_init(Mutex::default);
+    if let Some(answer) = known.lock().unwrap().get(&key) {
+        return *answer;
+    }
+    let Some(answer) = read_squash_or_rebase_merged(repo, &head, &tip).await else {
+        return false;
+    };
+    let mut known = known.lock().unwrap();
+    if known.len() > 10_000 {
+        known.clear();
+    }
+    known.insert(key, answer);
+    answer
+}
+
+async fn read_squash_or_rebase_merged(repo: &str, head: &str, tip: &str) -> Option<bool> {
+    let o = git::run(repo, &["merge-base", tip, head], GIT_PROBE)
+        .await
+        .ok()?;
+    let base = o.stdout.trim().to_string();
+    if o.code != 0 || base.is_empty() {
+        return Some(false);
     }
     let range = format!("{base}..{head}");
     let ahead = git::run(repo, &["rev-list", "--count", &range], GIT)
         .await
-        .ok()
-        .and_then(|o| o.stdout.trim().parse::<i64>().ok());
-    match ahead {
-        Some(n) if n > 0 && n <= SQUASH_MAX_AHEAD => {}
-        _ => return false,
+        .ok()?
+        .stdout
+        .trim()
+        .parse::<i64>()
+        .ok()?;
+    if ahead <= 0 || ahead > SQUASH_MAX_AHEAD {
+        return Some(false);
     }
-    let Ok(cherry) = git::run(repo, &["cherry", r, head, &base], GIT).await else {
-        return false;
-    };
+    let cherry = git::run(repo, &["cherry", tip, head, &base], GIT)
+        .await
+        .ok()?;
     let lines: Vec<&str> = cherry.stdout.lines().filter(|l| !l.is_empty()).collect();
     if !lines.is_empty() && lines.iter().all(|l| l.starts_with('-')) {
-        return true;
+        return Some(true);
     }
-    let Some(branch_id) = patch_ids(repo, &["diff", &base, head])
-        .await
+    let Some((branch_id, _)) = patch_ids(repo, &["diff", &base, head])
+        .await?
         .into_iter()
         .next()
     else {
-        return false;
+        return Some(false);
     };
-    let max = format!("--max-count={SQUASH_MAX_BASE_COMMITS}");
-    let up_range = format!("{base}..{r}");
-    if let Some(ids) = cache.and_then(|c| c.lock().unwrap().get(&up_range).cloned()) {
-        return ids.contains(&branch_id);
+    let patches = upstream_patches(repo, tip).await?;
+    for commit in patches.get(&branch_id).into_iter().flatten() {
+        // The same patch from before the branch began does not merge it.
+        let before = git::run(
+            repo,
+            &["merge-base", "--is-ancestor", commit, &base],
+            GIT_PROBE,
+        )
+        .await
+        .ok()?;
+        if before.code == 1 {
+            return Some(true);
+        }
     }
-    let ids = patch_ids(repo, &["log", "-p", "--no-merges", &max, &up_range]).await;
-    let hit = ids.contains(&branch_id);
-    if let Some(c) = cache {
-        c.lock().unwrap().insert(up_range, ids);
-    }
-    hit
+    Some(false)
 }
 
 pub(super) async fn find_merged_into(
@@ -1076,7 +1158,7 @@ pub(super) async fn find_merged_into(
         }
     }
     for r in bases {
-        if is_squash_or_rebase_merged(repo, head, r, None).await {
+        if is_squash_or_rebase_merged(repo, head, r).await {
             return Some(r.clone());
         }
     }
@@ -1125,6 +1207,8 @@ struct Described {
     created_by: Value,
     missing: bool,
     in_use: bool,
+    /// Another worktree is inside it and would go with it.
+    holds_worktree: bool,
     bytes: u64,
     build_cache_bytes: u64,
     last_activity_at: i64,
@@ -1154,7 +1238,13 @@ impl Described {
             "createdBy": self.created_by,
             "cleanable": self.cleanable,
             "cleanBlockedReason": self.blocked,
+            "branchKept": self.branch_kept(),
         })
+    }
+
+    /// Only its branch not being merged keeps it, and that branch keeps its commits.
+    fn branch_kept(&self) -> bool {
+        self.blocked == Some("unmerged") && self.raw.branch.is_some()
     }
 
     /// The cleanup verdict once git state is known.
@@ -1165,6 +1255,7 @@ impl Described {
         let blocked = first_block(&[
             (self.in_use, "in_use"),
             (self.raw.locked, "locked"),
+            (self.holds_worktree, "holds_worktree"),
             (state.uncommitted > 0, "uncommitted"),
             (state.uncommitted < 0, "unknown_state"),
             (state.merged_into.is_none(), "unmerged"),
@@ -1246,6 +1337,7 @@ fn lite(repo_root: &Path, raw: RawWorktree, deps: &Deps, referenced: &[PathBuf])
         created_by: created,
         missing,
         in_use,
+        holds_worktree: false,
         bytes: 0,
         build_cache_bytes: 0,
         last_activity_at: 0,
@@ -1266,19 +1358,35 @@ async fn list_worktrees(deps: &Deps, referenced: &[PathBuf]) -> Vec<Described> {
             }
         }
     }
+    let present: Vec<PathBuf> = out
+        .iter()
+        .filter(|w| !w.missing)
+        .map(|w| w.raw.path.clone())
+        .collect();
+    for w in &mut out {
+        w.holds_worktree = holds(&w.raw.path, &present);
+    }
     out
+}
+
+/// Whether one of `others` is strictly inside `root`.
+fn holds(root: &Path, others: &[PathBuf]) -> bool {
+    others.iter().any(|o| o != root && inside(root, o))
 }
 
 /// Fresh state of one linked worktree of a known repository.
 async fn find_worktree(deps: &Deps, target: &Path) -> Option<Described> {
     let referenced = deps.referenced();
     for repo in discover_repo_roots(deps) {
-        if let Some(raw) = list_linked(&repo)
-            .await
-            .into_iter()
-            .find(|w| w.path == target)
-        {
-            let mut d = lite(&repo, raw, deps, &referenced);
+        let linked = list_linked(&repo).await;
+        if let Some(raw) = linked.iter().find(|w| w.path == target) {
+            let mut d = lite(&repo, raw.clone(), deps, &referenced);
+            let present: Vec<PathBuf> = linked
+                .iter()
+                .filter(|w| w.path.exists())
+                .map(|w| w.path.clone())
+                .collect();
+            d.holds_worktree = holds(target, &present);
             if !d.missing {
                 let bases = base_refs(&repo, &deps.workspaces).await;
                 let state = git_state(&repo, &d.raw, &bases).await;
@@ -1310,6 +1418,22 @@ fn tree_in_use(root: &Path, nested: &[PathBuf], referenced: &[PathBuf]) -> bool 
         .any(|c| inside(root, c) && !nested.iter().any(|w| inside(w, c)))
 }
 
+/// Folders something runs in now: agents at work, setups, terminals, and any program whose
+/// working folder or binary is there. None where programs can't be looked up.
+fn running_dirs(deps: &Deps) -> Option<Vec<PathBuf>> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let mut dirs = with_real_paths([deps.working.clone(), deps.terminals.clone()].concat());
+    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+        let links = ["cwd", "exe"].map(|l| std::fs::read_link(entry.path().join(l)));
+        dirs.extend(links.into_iter().flatten());
+    }
+    dirs.sort();
+    dirs.dedup();
+    Some(dirs)
+}
+
 // ---- build caches ----------------------------------------------------------
 
 #[derive(Clone, Debug)]
@@ -1319,6 +1443,8 @@ struct Cache {
     worktree: Option<PathBuf>,
     project: Option<PathBuf>,
     in_use: bool,
+    /// Open in Frogg with nothing running there.
+    idle: bool,
     bytes: u64,
 }
 
@@ -1400,23 +1526,26 @@ pub fn parse_docker_size(value: &str) -> u64 {
 }
 
 pub fn parse_docker_system_df(stdout: &str) -> Value {
-    let (mut images, mut containers, mut volumes, mut build, mut reclaim) = (0, 0, 0, 0, 0);
+    let (mut images, mut containers, mut volumes, mut build, mut prunable) = (0, 0, 0, 0, 0);
+    let mut reclaim = 0;
     for line in stdout.lines().filter(|l| !l.trim().is_empty()) {
         let Ok(row) = serde_json::from_str::<Value>(line) else {
             continue;
         };
         let size = parse_docker_size(row["Size"].as_str().unwrap_or(""));
-        reclaim += parse_docker_size(row["Reclaimable"].as_str().unwrap_or(""));
+        let free = parse_docker_size(row["Reclaimable"].as_str().unwrap_or(""));
+        reclaim += free;
         match row["Type"].as_str() {
             Some("Images") => images = size,
             Some("Containers") => containers = size,
             Some("Local Volumes") => volumes = size,
-            Some("Build Cache") => build = size,
+            Some("Build Cache") => (build, prunable) = (size, free),
             _ => {}
         }
     }
     json!({ "imagesBytes": images, "containersBytes": containers, "volumesBytes": volumes,
-            "buildCacheBytes": build, "reclaimableBytes": reclaim })
+            "buildCacheBytes": build, "buildCachePrunableBytes": prunable,
+            "reclaimableBytes": reclaim })
 }
 
 async fn read_docker(deps: &Deps) -> Option<Value> {
@@ -1465,6 +1594,7 @@ async fn prune_docker_build_cache() -> anyhow::Result<u64> {
 
 struct LastReport {
     at: Instant,
+    home: PathBuf,
     report: Value,
 }
 
@@ -1516,12 +1646,86 @@ fn node(
             "bytes": bytes })
 }
 
+/// The host's storage in one pass: every size, every worktree's git state and Frogg's own areas.
+/// Without `refresh` a report from the last few minutes is given again.
 pub async fn scan(deps: &Deps, refresh: bool, sink: Option<&Sink>) -> anyhow::Result<Value> {
+    // One at a time: a second device asking meanwhile gets the first one's report.
+    static ONE: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
     let counter = Mutex::new(Counter::default());
     tick(sink, &counter, "discovering", None, None).await;
+    let asked = Instant::now();
+    let _one = ONE.get_or_init(Default::default).lock().await;
+    let recent = last_report()
+        .lock()
+        .unwrap()
+        .as_ref()
+        .filter(|r| r.home == deps.home)
+        .filter(|r| r.at > asked || (!refresh && r.at.elapsed() < REPORT_REUSE))
+        .map(|r| r.report.clone());
+    let report = match recent {
+        Some(report) => report,
+        None => {
+            let report = read_all(deps, sink, &counter).await;
+            *last_report().lock().unwrap() = Some(LastReport {
+                at: Instant::now(),
+                home: deps.home.clone(),
+                report: report.clone(),
+            });
+            report
+        }
+    };
+    tick(sink, &counter, "done", None, None).await;
+    Ok(report)
+}
+
+/// A worktree or a project's checkout, and the build folders in it.
+struct Tree {
+    root: PathBuf,
+    /// The worktree's index; None for a checkout.
+    worktree: Option<usize>,
+    caches: Vec<Cache>,
+}
+
+/// The build folders of one tree, without those of the worktrees inside it.
+async fn tree_caches(
+    root: PathBuf,
+    worktree_in_use: Option<bool>,
+    worktrees: &[PathBuf],
+    live_cwds: &[PathBuf],
+    running: Option<&[PathBuf]>,
+) -> Vec<Cache> {
+    let nested: Vec<PathBuf> = worktrees
+        .iter()
+        .filter(|w| **w != root && inside(&root, w))
+        .cloned()
+        .collect();
+    let in_use = worktree_in_use.unwrap_or_else(|| tree_in_use(&root, &nested, live_cwds));
+    let idle = running.is_some_and(|dirs| !tree_in_use(&root, &nested, dirs));
+    let (r, skip) = (root.clone(), nested.into_iter().collect());
+    let found = tokio::task::spawn_blocking(move || find_build_caches(&r, &skip))
+        .await
+        .unwrap_or_default();
+    let is_worktree = worktree_in_use.is_some();
+    found
+        .into_iter()
+        .map(|(path, kind)| Cache {
+            path,
+            kind,
+            worktree: is_worktree.then(|| root.clone()),
+            project: (!is_worktree).then(|| root.clone()),
+            in_use,
+            idle,
+            bytes: 0,
+        })
+        .collect()
+}
+
+async fn read_all(deps: &Deps, sink: Option<&Sink>, counter: &Mutex<Counter>) -> Value {
     let referenced = deps.referenced();
     let live_cwds = deps.live_cwds();
+    let running = running_dirs(deps);
     let status = status(&deps.home);
+    let width = scan_width();
 
     let mut worktrees = list_worktrees(deps, &referenced).await;
     let present: Vec<usize> = (0..worktrees.len())
@@ -1540,318 +1744,242 @@ pub async fn scan(deps: &Deps, refresh: bool, sink: Option<&Sink>) -> anyhow::Re
         .map(|(r, _)| r.clone())
         .filter(|r| !wt_paths.contains(r))
         .collect();
-    if let Some(sink) = sink {
-        sink.send(
-            json!({ "phase": "discovering", "node": null, "scannedBytes": 0,
-                          "completed": 0,
-                          "total": (present.len() + checkouts.len()).max(1) }),
-        )
-        .await;
-    }
-
-    // Build caches per tree.
     let present_paths: Vec<PathBuf> = present
         .iter()
         .map(|&i| worktrees[i].raw.path.clone())
         .collect();
-    let mut caches: Vec<Cache> = Vec::new();
-    let trees: Vec<(PathBuf, Option<bool>)> = present
+
+    // Build folders per tree.
+    let roots: Vec<(PathBuf, Option<usize>)> = present
         .iter()
-        .map(|&i| (worktrees[i].raw.path.clone(), Some(worktrees[i].in_use)))
+        .map(|&i| (worktrees[i].raw.path.clone(), Some(i)))
         .chain(checkouts.iter().map(|r| (r.clone(), None)))
         .collect();
-    for (root, wt_in_use) in &trees {
-        let nested: Vec<PathBuf> = present_paths
+    let found = bounded(
+        roots
             .iter()
-            .filter(|w| *w != root && inside(root, w))
-            .cloned()
-            .collect();
-        let in_use = wt_in_use.unwrap_or_else(|| tree_in_use(root, &nested, &live_cwds));
-        let skip: HashSet<PathBuf> = nested.into_iter().collect();
-        let r = root.clone();
-        let found = tokio::task::spawn_blocking(move || find_build_caches(&r, &skip))
-            .await
-            .unwrap_or_default();
-        for (path, kind) in found {
-            caches.push(Cache {
-                path,
-                kind,
-                worktree: wt_in_use.map(|_| root.clone()),
-                project: if wt_in_use.is_some() {
-                    None
-                } else {
-                    Some(root.clone())
-                },
-                in_use,
-                bytes: 0,
-            });
-        }
-    }
+            .map(|(root, w)| {
+                let in_use = w.map(|i| worktrees[i].in_use);
+                tree_caches(
+                    root.clone(),
+                    in_use,
+                    &present_paths,
+                    &live_cwds,
+                    running.as_deref(),
+                )
+            })
+            .collect(),
+        width,
+    )
+    .await;
+    let trees: Vec<Tree> = roots
+        .into_iter()
+        .zip(found)
+        .map(|((root, worktree), caches)| Tree {
+            root,
+            worktree,
+            caches,
+        })
+        .collect();
 
     let sessions_src: Vec<&AgentInfo> = deps
         .agents
         .iter()
         .filter(|a| a.record_path.is_some() || deps.live_ids.contains(&a.id))
         .collect();
-    counter.lock().unwrap().total = Some(
-        (present.len() + checkouts.len() + caches.len() + sessions_src.len() + 2 + present.len())
-            as u64,
-    );
-    tick(sink, &counter, "discovering", None, None).await;
+    let cache_count: usize = trees.iter().map(|t| t.caches.len()).sum();
+    counter.lock().unwrap().total =
+        Some((present.len() * 2 + checkouts.len() + cache_count + sessions_src.len() + 2) as u64);
+    tick(sink, counter, "discovering", None, None).await;
 
-    // Worktrees.
-    let sizes: Vec<u64> = bounded(
-        present
-            .iter()
-            .map(|&i| {
-                let w = &worktrees[i];
-                let counter = &counter;
-                async move {
-                    let bytes = size_of(&w.raw.path, refresh).await;
-                    let label = w
-                        .raw
-                        .branch
-                        .clone()
-                        .unwrap_or_else(|| basename(&w.raw.path));
-                    tick(
-                        sink,
-                        counter,
-                        "worktrees",
-                        Some(node(
-                            format!("worktree:{}", s(&w.raw.path)),
-                            Some(format!("project:{}", s(&w.repo_root))),
-                            "worktree",
-                            label,
-                            Some(s(&w.raw.path)),
-                            bytes,
-                        )),
-                        None,
-                    )
-                    .await;
-                    bytes
-                }
-            })
-            .collect(),
-        MEASURE_CONCURRENCY,
-    )
-    .await;
-    for (&i, b) in present.iter().zip(sizes) {
-        worktrees[i].bytes = b;
+    let record_bytes = |a: &AgentInfo| {
+        let record = a.record_path.as_ref();
+        record
+            .and_then(|p| std::fs::metadata(p).ok())
+            .map_or(0, |m| m.len())
+    };
+    for a in &sessions_src {
+        let n = node(
+            format!("session:{}", a.id),
+            None,
+            "session",
+            a.title.clone().unwrap_or_else(|| a.id.clone()),
+            a.record_path.clone(),
+            record_bytes(a),
+        );
+        tick(sink, counter, "sessions", Some(n), None).await;
     }
 
-    // Checkouts, minus nested worktrees.
-    let checkout_bytes: HashMap<PathBuf, u64> = bounded::<_>(
-        checkouts
+    // Every tree measured on its own; what is inside another is walked without it.
+    let home = resolve(&s(&deps.home));
+    let apart: Arc<HashSet<PathBuf>> = Arc::new(
+        trees
             .iter()
-            .map(|root| {
-                let worktrees = &worktrees;
-                let counter = &counter;
-                let projects = &projects;
-                async move {
-                    let gross = size_of(root, refresh).await;
-                    let nested: u64 = worktrees
-                        .iter()
-                        .filter(|w| inside(root, &w.raw.path))
-                        .map(|w| w.bytes)
-                        .sum();
-                    let bytes = gross.saturating_sub(nested);
-                    let label = projects
-                        .iter()
-                        .find(|(r, _)| r == root)
-                        .map_or_else(|| basename(root), |(_, p)| p.name.clone());
-                    tick(
-                        sink,
-                        counter,
-                        "projects",
-                        Some(node(
-                            format!("project:{}", s(root)),
-                            None,
-                            "project",
-                            label,
-                            Some(s(root)),
-                            bytes,
-                        )),
-                        None,
-                    )
-                    .await;
-                    (root.clone(), bytes)
-                }
-            })
+            .flat_map(|t| t.caches.iter().map(|c| &c.path).chain([&t.root]))
+            .chain([&home])
+            .cloned()
             .collect(),
-        MEASURE_CONCURRENCY,
-    )
-    .await
-    .into_iter()
-    .collect();
-
-    // Build caches.
-    let cache_sizes: Vec<u64> = bounded(
-        caches
+    );
+    let own = |root: PathBuf| {
+        let apart = apart.clone();
+        async move {
+            tokio::task::spawn_blocking(move || super::tree_size::own_bytes(&root, &apart))
+                .await
+                .unwrap_or(0)
+        }
+    };
+    let measured = bounded(
+        trees
             .iter()
-            .map(|c| {
-                let counter = &counter;
+            .map(|t| {
+                let (own, worktrees, projects) = (&own, &worktrees, &projects);
                 async move {
-                    let bytes = size_of(&c.path, refresh).await;
-                    let parent = c
-                        .worktree
-                        .as_ref()
-                        .map(|w| format!("worktree:{}", s(w)))
-                        .or_else(|| c.project.as_ref().map(|p| format!("project:{}", s(p))));
-                    tick(
-                        sink,
-                        counter,
-                        "build_caches",
-                        Some(node(
+                    let mut caches = t.caches.clone();
+                    for c in &mut caches {
+                        c.bytes = own(c.path.clone()).await;
+                        remember_size(&c.path, c.bytes);
+                    }
+                    let cache_bytes: u64 = caches.iter().map(|c| c.bytes).sum();
+                    let bytes = own(t.root.clone()).await + cache_bytes;
+                    remember_size(&t.root, bytes);
+                    let path = s(&t.root);
+                    let (phase, id, tree_node) = match t.worktree {
+                        Some(i) => {
+                            let w = &worktrees[i];
+                            let label = w.raw.branch.clone().unwrap_or_else(|| basename(&t.root));
+                            let id = format!("worktree:{path}");
+                            let parent = Some(format!("project:{}", s(&w.repo_root)));
+                            let n = node(id.clone(), parent, "worktree", label, Some(path), bytes);
+                            ("worktrees", id, n)
+                        }
+                        None => {
+                            let label = projects
+                                .iter()
+                                .find(|(r, _)| *r == t.root)
+                                .map_or_else(|| basename(&t.root), |(_, p)| p.name.clone());
+                            let id = format!("project:{path}");
+                            let n = node(id.clone(), None, "project", label, Some(path), bytes);
+                            ("projects", id, n)
+                        }
+                    };
+                    tick(sink, counter, phase, Some(tree_node), None).await;
+                    for c in &caches {
+                        let n = node(
                             format!("cache:{}", s(&c.path)),
-                            parent,
+                            Some(id.clone()),
                             "build_cache",
                             c.kind.into(),
                             Some(s(&c.path)),
-                            bytes,
-                        )),
-                        None,
-                    )
-                    .await;
-                    bytes
+                            c.bytes,
+                        );
+                        tick(sink, counter, "build_caches", Some(n), None).await;
+                    }
+                    (bytes, caches)
                 }
             })
             .collect(),
-        MEASURE_CONCURRENCY,
-    )
-    .await;
-    for (c, b) in caches.iter_mut().zip(cache_sizes) {
-        c.bytes = b;
-    }
-    for w in worktrees.iter_mut() {
-        w.build_cache_bytes = caches
-            .iter()
-            .filter(|c| c.worktree.as_ref() == Some(&w.raw.path))
-            .map(|c| c.bytes)
-            .sum();
-    }
+        width,
+    );
 
-    // Sessions.
-    let mut sessions = Vec::new();
-    for a in &sessions_src {
-        let record_bytes = a
-            .record_path
-            .as_ref()
-            .and_then(|p| std::fs::metadata(p).ok())
-            .map_or(0, |m| m.len());
-        let cwd = resolve(&a.cwd);
-        let wt_bytes: u64 = worktrees
-            .iter()
-            .filter(|w| inside(&w.raw.path, &cwd))
-            .map(|w| w.bytes)
-            .sum();
-        tick(
-            sink,
-            &counter,
-            "sessions",
-            Some(node(
-                format!("session:{}", a.id),
-                None,
-                "session",
-                a.title.clone().unwrap_or_else(|| a.id.clone()),
-                a.record_path.clone(),
-                record_bytes,
-            )),
-            None,
+    let git_states = async {
+        let mut repos: Vec<&PathBuf> = present.iter().map(|&i| &worktrees[i].repo_root).collect();
+        repos.sort();
+        repos.dedup();
+        let bases = join_all(repos.iter().map(|r| base_refs(r, &deps.workspaces))).await;
+        let bases: HashMap<&PathBuf, Vec<String>> = repos.into_iter().zip(bases).collect();
+        bounded(
+            present
+                .iter()
+                .map(|&i| {
+                    let (w, bases) = (&worktrees[i], &bases);
+                    async move {
+                        let state = git_state(&w.repo_root, &w.raw, &bases[&w.repo_root]).await;
+                        let mut shown = w.clone();
+                        shown.apply(state.clone());
+                        shown.bytes = cached_size(&w.raw.path).unwrap_or(0);
+                        if let Some(sink) = sink {
+                            let payload = {
+                                let mut c = counter.lock().unwrap();
+                                c.completed += 1;
+                                json!({ "phase": "git", "node": null,
+                                        "worktree": shown.to_value(), "scannedBytes": c.scanned,
+                                        "completed": c.completed, "total": c.total })
+                            };
+                            sink.send(payload).await;
+                        }
+                        state
+                    }
+                })
+                .collect(),
+            width,
         )
-        .await;
-        sessions.push(json!({
-            "agentId": a.id, "provider": a.provider, "title": a.title, "cwd": a.cwd,
-            "live": deps.live_ids.contains(&a.id), "archived": a.archived,
-            "lastActivityAt": a.last_activity_at, "recordBytes": record_bytes,
-            "worktreeBytes": wt_bytes,
-        }));
-    }
+        .await
+    };
 
-    // Frogg home, minus the worktrees under it.
-    let home = resolve(&s(&deps.home));
-    let gross = size_of(&home, refresh).await;
-    let under: u64 = worktrees
-        .iter()
-        .filter(|w| inside(&home, &w.raw.path))
-        .map(|w| w.bytes)
-        .sum();
-    let home_bytes = gross.saturating_sub(under);
-    tick(
-        sink,
-        &counter,
-        "sessions",
-        Some(node(
+    // Frogg home, without the trees under it.
+    let home_size = async {
+        let bytes = own(home.clone()).await;
+        let n = node(
             "frogg_home".into(),
             None,
             "frogg_home",
             basename(&home),
             Some(s(&home)),
-            home_bytes,
-        )),
-        None,
-    )
-    .await;
+            bytes,
+        );
+        tick(sink, counter, "sessions", Some(n), None).await;
+        bytes
+    };
 
-    // Docker.
-    let docker = read_docker(deps).await;
-    let docker_total: u64 = docker.as_ref().map_or(0, |d| {
-        [
-            "imagesBytes",
-            "containersBytes",
-            "volumesBytes",
-            "buildCacheBytes",
-        ]
-        .iter()
-        .filter_map(|k| d[*k].as_u64())
-        .sum()
-    });
-    tick(
-        sink,
-        &counter,
-        "docker",
-        Some(node(
+    let docker = async {
+        let docker = read_docker(deps).await;
+        let total: u64 = docker.as_ref().map_or(0, |d| {
+            [
+                "imagesBytes",
+                "containersBytes",
+                "volumesBytes",
+                "buildCacheBytes",
+            ]
+            .iter()
+            .filter_map(|k| d[*k].as_u64())
+            .sum()
+        });
+        let n = node(
             "docker".into(),
             None,
             "docker",
             "Docker".into(),
             None,
-            docker_total,
-        )),
-        None,
-    )
-    .await;
+            total,
+        );
+        tick(sink, counter, "docker", Some(n), None).await;
+        (docker, total)
+    };
 
-    // Git state, streamed per worktree.
-    let mut bases: HashMap<PathBuf, Vec<String>> = HashMap::new();
-    for &i in &present {
-        let repo = worktrees[i].repo_root.clone();
-        if let std::collections::hash_map::Entry::Vacant(slot) = bases.entry(repo.clone()) {
-            slot.insert(base_refs(&repo, &deps.workspaces).await);
+    let (measured, states, home_bytes, (docker, docker_total), owned) = tokio::join!(
+        measured,
+        git_states,
+        home_size,
+        docker,
+        super::owned_storage::areas(deps)
+    );
+
+    let mut caches: Vec<Cache> = Vec::new();
+    let mut checkout_bytes: HashMap<PathBuf, u64> = HashMap::new();
+    for (t, (bytes, found)) in trees.iter().zip(measured) {
+        match t.worktree {
+            Some(i) => {
+                worktrees[i].bytes = bytes;
+                worktrees[i].build_cache_bytes = found.iter().map(|c| c.bytes).sum();
+            }
+            None => {
+                checkout_bytes.insert(t.root.clone(), bytes);
+            }
         }
+        caches.extend(found);
     }
-    let states: Vec<GitState> = bounded(
-        present
-            .iter()
-            .map(|&i| {
-                let w = &worktrees[i];
-                let b = &bases[&w.repo_root];
-                async move { git_state(&w.repo_root, &w.raw, b).await }
-            })
-            .collect(),
-        GIT_CONCURRENCY,
-    )
-    .await;
     for (&i, state) in present.iter().zip(states) {
         worktrees[i].apply(state);
-        if let Some(sink) = sink {
-            let payload = {
-                let mut c = counter.lock().unwrap();
-                c.completed += 1;
-                json!({ "phase": "git", "node": null, "worktree": worktrees[i].to_value(),
-                        "scannedBytes": c.scanned, "completed": c.completed, "total": c.total })
-            };
-            sink.send(payload).await;
-        }
     }
     for c in caches.iter_mut() {
         if let Some(w) = c
@@ -1863,8 +1991,24 @@ pub async fn scan(deps: &Deps, refresh: bool, sink: Option<&Sink>) -> anyhow::Re
         }
     }
 
+    let mut sessions = Vec::new();
+    for a in &sessions_src {
+        let cwd = resolve(&a.cwd);
+        let wt_bytes: u64 = worktrees
+            .iter()
+            .filter(|w| inside(&w.raw.path, &cwd))
+            .map(|w| w.bytes)
+            .sum();
+        sessions.push(json!({
+            "agentId": a.id, "provider": a.provider, "title": a.title, "cwd": a.cwd,
+            "live": deps.live_ids.contains(&a.id), "archived": a.archived,
+            "lastActivityAt": a.last_activity_at, "recordBytes": record_bytes(a),
+            "worktreeBytes": wt_bytes,
+        }));
+    }
+
     let sum = |it: &mut dyn Iterator<Item = u64>| it.sum::<u64>();
-    let report = json!({
+    json!({
         "computedAt": crate::push::time::format_iso_ms(now_ms()),
         "hostname": status["hostname"],
         "disk": status["disk"],
@@ -1894,18 +2038,13 @@ pub async fn scan(deps: &Deps, refresh: bool, sink: Option<&Sink>) -> anyhow::Re
         "buildCaches": caches.iter().map(|c| json!({
             "path": s(&c.path), "kind": c.kind, "bytes": c.bytes,
             "worktreePath": c.worktree.as_deref().map(s), "projectRoot": c.project.as_deref().map(s),
-            "inUse": c.in_use,
+            "inUse": c.in_use, "idle": c.in_use && c.idle,
         })).collect::<Vec<_>>(),
         "sessions": sessions,
         "docker": docker,
         "froggHomeBytes": home_bytes,
-    });
-    *last_report().lock().unwrap() = Some(LastReport {
-        at: Instant::now(),
-        report: report.clone(),
-    });
-    tick(sink, &counter, "done", None, None).await;
-    Ok(report)
+        "owned": owned,
+    })
 }
 
 // ---- list_dir --------------------------------------------------------------
@@ -2056,7 +2195,7 @@ async fn validate(deps: &Deps, t: &Target, for_removal: bool) -> Validated {
             item: item(
                 &t.kind,
                 "docker",
-                d["buildCacheBytes"].as_u64().unwrap_or(0),
+                d["buildCachePrunableBytes"].as_u64().unwrap_or(0),
                 None,
             ),
             removal: Some(Removal::Docker),
@@ -2081,7 +2220,7 @@ async fn validate(deps: &Deps, t: &Target, for_removal: bool) -> Validated {
             } else {
                 0
             };
-            if !w.cleanable {
+            if !(w.cleanable || t.allow_unmerged && w.branch_kept()) {
                 return unsafe_(t, w.blocked.unwrap_or("unknown_state"), bytes);
             }
             Validated {
@@ -2091,11 +2230,10 @@ async fn validate(deps: &Deps, t: &Target, for_removal: bool) -> Validated {
         }
         "path" => validate_path(deps, t, &target).await,
         _ => {
-            let (ok, in_use) = match find_cache(deps, &target).await {
-                Ok(in_use) => (true, in_use),
+            let in_use = match find_cache(deps, &target, t.allow_open).await {
+                Ok(in_use) => in_use,
                 Err(reason) => return unsafe_(t, reason, 0),
             };
-            let _ = ok;
             let bytes = match cached_size(&target) {
                 Some(b) => b,
                 None => size_of(&target, false).await,
@@ -2156,8 +2294,9 @@ async fn validate_path(deps: &Deps, t: &Target, target: &Path) -> Validated {
     }
 }
 
-/// `Ok(in_use)` for a real build cache inside a known tree; `Err(reason)` otherwise.
-async fn find_cache(deps: &Deps, target: &Path) -> Result<bool, &'static str> {
+/// `Ok(in_use)` for a real build cache inside a known tree; `Err(reason)` otherwise. With
+/// `allow_open` an open tree is in use only while something runs in it, where that can be told.
+async fn find_cache(deps: &Deps, target: &Path, allow_open: bool) -> Result<bool, &'static str> {
     let Some(marker) = marker_for(&basename(target)) else {
         return Err("not_a_cache");
     };
@@ -2194,26 +2333,20 @@ async fn find_cache(deps: &Deps, target: &Path) -> Result<bool, &'static str> {
         .into_iter()
         .filter(|w| w != owner && inside(owner, w))
         .collect();
-    Ok(tree_in_use(owner, &nested, &deps.live_cwds()))
+    let running = allow_open.then(|| running_dirs(deps)).flatten();
+    let users = running.unwrap_or_else(|| deps.live_cwds());
+    Ok(tree_in_use(owner, &nested, &users))
 }
 
 async fn default_targets(deps: &Deps) -> anyhow::Result<Vec<Target>> {
-    let cached = last_report()
-        .lock()
-        .unwrap()
-        .as_ref()
-        .filter(|r| r.at.elapsed() < REPORT_REUSE)
-        .map(|r| r.report.clone());
-    let report = match cached {
-        Some(r) => r,
-        None => scan(deps, false, None).await?,
-    };
+    let report = scan(deps, false, None).await?;
     let mut out = Vec::new();
     for w in report["worktrees"].as_array().into_iter().flatten() {
         if w["cleanable"] == true {
             out.push(Target {
                 kind: "worktree".into(),
                 path: w["path"].as_str().unwrap_or_default().into(),
+                ..Target::default()
             });
         }
     }
@@ -2222,13 +2355,19 @@ async fn default_targets(deps: &Deps) -> anyhow::Result<Vec<Target>> {
             out.push(Target {
                 kind: "build_cache".into(),
                 path: c["path"].as_str().unwrap_or_default().into(),
+                ..Target::default()
             });
         }
     }
-    if report["docker"]["buildCacheBytes"].as_u64().unwrap_or(0) > 0 {
+    if report["docker"]["buildCachePrunableBytes"]
+        .as_u64()
+        .unwrap_or(0)
+        > 0
+    {
         out.push(Target {
             kind: "docker_build_cache".into(),
             path: "docker".into(),
+            ..Target::default()
         });
     }
     Ok(out)
@@ -2291,6 +2430,15 @@ async fn remove(deps: &Deps, removal: Removal, bytes: u64) -> anyhow::Result<u64
             }
             let p = path.clone();
             tokio::task::spawn_blocking(move || {
+                // Held while the folder goes, so a build that starts now waits.
+                let _locks = if basename(&p) == "target" && meta.is_dir() {
+                    Some(
+                        super::idle_builds::lock_builds(&p)
+                            .ok_or_else(|| std::io::Error::other("a build is running in it"))?,
+                    )
+                } else {
+                    None
+                };
                 if meta.is_dir() {
                     std::fs::remove_dir_all(&p)
                 } else {
@@ -2391,6 +2539,7 @@ mod tests {
         Target {
             kind: kind.into(),
             path: s(p),
+            ..Target::default()
         }
     }
 
@@ -2401,11 +2550,12 @@ mod tests {
         assert_eq!(parse_docker_size("0B"), 0);
         let df = parse_docker_system_df(
             "{\"Type\":\"Images\",\"Size\":\"2GB\",\"Reclaimable\":\"1GB (50%)\"}\n\
-             {\"Type\":\"Build Cache\",\"Size\":\"300MB\",\"Reclaimable\":\"300MB\"}\n",
+             {\"Type\":\"Build Cache\",\"Size\":\"300MB\",\"Reclaimable\":\"200MB\"}\n",
         );
         assert_eq!(df["imagesBytes"], 2_000_000_000u64);
         assert_eq!(df["buildCacheBytes"], 300_000_000u64);
-        assert_eq!(df["reclaimableBytes"], 1_300_000_000u64);
+        assert_eq!(df["buildCachePrunableBytes"], 200_000_000u64);
+        assert_eq!(df["reclaimableBytes"], 1_200_000_000u64);
     }
 
     #[test]
@@ -2611,6 +2761,109 @@ mod tests {
         assert!(wt.exists());
         assert_eq!(run_cleanup(&base, &targets, None).await.0.len(), 2);
         assert!(!cache.exists() && !wt.exists());
+    }
+
+    #[tokio::test]
+    async fn an_unmerged_worktree_goes_only_when_asked_for_and_leaves_its_branch() {
+        let home = temp_dir();
+        let repo = temp_repo();
+        let d = deps(&home, &repo);
+        let add = |name: &str, args: &[&str]| {
+            let tree = d.worktrees_base.join("abc").join(name);
+            std::fs::create_dir_all(tree.parent().unwrap()).unwrap();
+            let path = s(&tree);
+            let mut full = vec!["worktree", "add", "-q"];
+            full.extend_from_slice(args);
+            full.push(&path);
+            sh(&repo, &full);
+            std::fs::write(tree.join("b.txt"), name).unwrap();
+            sh(&tree, &["add", "."]);
+            let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
+            sh(&tree, &[&who[..], &["commit", "-qm", name]].concat());
+            tree
+        };
+        let kept = add("kept", &["-b", "kept"]);
+        let detached = add("detached", &["--detach"]);
+        let report = scan(&d, true, None).await.unwrap();
+        let of = |p: &Path| {
+            let all = report["worktrees"].as_array().unwrap();
+            all.iter().find(|w| w["path"] == s(p)).unwrap().clone()
+        };
+        assert_eq!(of(&kept)["cleanBlockedReason"], "unmerged");
+        assert_eq!(of(&kept)["branchKept"], true);
+        assert_eq!(of(&detached)["branchKept"], false);
+
+        let ask = |p: &Path, allow_unmerged: bool| Target {
+            allow_unmerged,
+            ..target("worktree", p)
+        };
+        let (removed, skipped, _) =
+            run_cleanup(&d, &[ask(&kept, false), ask(&detached, true)], None).await;
+        assert!(removed.is_empty() && kept.exists() && detached.exists());
+        assert!(skipped.iter().all(|x| x["reason"] == "unmerged"));
+
+        std::fs::write(kept.join("new.txt"), "x").unwrap();
+        let (_, skipped, _) = run_cleanup(&d, &[ask(&kept, true)], None).await;
+        assert_eq!(skipped[0]["reason"], "uncommitted");
+        std::fs::remove_file(kept.join("new.txt")).unwrap();
+
+        let (removed, _, _) = run_cleanup(&d, &[ask(&kept, true)], None).await;
+        assert_eq!(removed.len(), 1);
+        assert!(!kept.exists());
+        sh(&repo, &["rev-parse", "--verify", "-q", "refs/heads/kept"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn build_folders_of_an_open_tree_go_only_while_nothing_runs_there() {
+        let home = temp_dir();
+        let repo = temp_repo();
+        let modules = repo.join("node_modules");
+        std::fs::write(repo.join("package.json"), "{}").unwrap();
+        std::fs::create_dir_all(modules.join("x")).unwrap();
+        let mut d = deps(&home, &repo);
+        d.agents.push(AgentInfo {
+            id: "a1".into(),
+            provider: "claude".into(),
+            cwd: s(&repo),
+            title: None,
+            archived: false,
+            last_activity_at: None,
+            record_path: None,
+        });
+        d.live_ids.insert("a1".into());
+        let ask = |allow_open: bool| Target {
+            allow_open,
+            ..target("build_cache", &modules)
+        };
+        let report = scan(&d, true, None).await.unwrap();
+        assert_eq!(report["buildCaches"][0]["inUse"], true);
+        assert_eq!(report["buildCaches"][0]["idle"], true);
+        let skipped = |r: (Vec<Value>, Vec<Value>, u64)| r.1[0]["reason"].clone();
+        assert_eq!(
+            skipped(run_cleanup(&d, &[ask(false)], None).await),
+            "in_use"
+        );
+
+        let mut at_work = d.clone();
+        at_work.working.push(repo.clone());
+        assert_eq!(
+            skipped(run_cleanup(&at_work, &[ask(true)], None).await),
+            "in_use"
+        );
+        let mut program = std::process::Command::new("sleep")
+            .arg("60")
+            .current_dir(&repo)
+            .spawn()
+            .unwrap();
+        let blocked = run_cleanup(&d, &[ask(true)], None).await;
+        program.kill().unwrap();
+        program.wait().unwrap();
+        assert_eq!(skipped(blocked), "in_use");
+        assert!(modules.exists());
+
+        assert_eq!(run_cleanup(&d, &[ask(true)], None).await.0.len(), 1);
+        assert!(!modules.exists());
     }
 
     #[test]

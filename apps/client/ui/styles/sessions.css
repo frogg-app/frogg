@@ -842,8 +842,38 @@
   display: flex;
   flex-direction: column;
 }
+/* Not the live list's filter and rows: list looks fold away or redraw those. */
+.history-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 16px 8px;
+}
+.history-in {
+  flex: 1;
+  min-width: 0;
+}
 .history-row {
-  cursor: default;
+  margin: 0 8px;
+  padding: 9px 8px;
+  border-radius: var(--r-row);
+}
+.history-row:hover {
+  background: var(--wash);
+}
+.history-row .link {
+  flex: none;
+}
+@media (max-width: 720px) {
+  .history-bar .select.chip {
+    min-height: 40px;
+  }
+  /* A finger's reach around the word, without a taller row. */
+  .history-row .link {
+    margin: -10px -12px;
+    padding: 10px 12px;
+  }
 }
 .history-more {
   display: block;

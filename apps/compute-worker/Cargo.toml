@@ -1,6 +1,7 @@
 [package]
 name = "frogg-compute-worker"
-version = "0.8.2"
+# Raising this on frogg-next releases the worker, unless the push says to skip CI.
+version = "0.8.9"
 publish = false
 description = "Frogg Workers: lends a networked computer's idle CPU and GPU to a Frogg daemon"
 edition = "2021"
@@ -19,17 +20,26 @@ snow = "0.10"
 crc32fast = "1"
 sha1 = "0.10"
 sha2 = "0.10"
+hmac = "0.12"
+# The exchange behind a short pairing code (src/pairing.rs).
+spake2 = "0.4"
 getrandom = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 zstd = { version = "0.13", default-features = false }
 base64 = "0.22"
+minisign-verify = "0.2"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
 ctrlc = { version = "3", features = ["termination"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# The icon in the status bar: StatusNotifierItem over D-Bus, without GTK.
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3.9", default-features = false, features = ["async-io", "blocking"] }
+png = "0.18"
 
 [target.'cfg(windows)'.dependencies]
 arboard = { version = "3", default-features = false }

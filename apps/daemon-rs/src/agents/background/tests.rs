@@ -39,6 +39,24 @@ fn working(hub: &Hub, id: &str) -> bool {
     hub.state.lock().unwrap().agents[id].is_working()
 }
 
+#[tokio::test]
+async fn background_commands_say_since_when() {
+    let home = temp_home();
+    let hub = Hub::load(&home);
+    let id = idle(&hub, &home).await;
+    let event = json!({ "type": "background_tasks", "count": 1, "since": 1_797_416_430_456_i64 });
+    stream(&hub, &id, event);
+    assert_eq!(
+        work(&hub, &id)["tasksSince"],
+        lifecycle::iso(1_797_416_430_456)
+    );
+    // Gone with the last of them, and never there when the provider does not say.
+    for event in [shells(0), shells(1)] {
+        stream(&hub, &id, event);
+        assert!(work(&hub, &id).get("tasksSince").is_none());
+    }
+}
+
 const NOW: i64 = 1_797_416_430_456;
 
 #[tokio::test]

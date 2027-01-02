@@ -1177,7 +1177,9 @@ mod generation_tests {
 pub fn DaemonUpdates() -> impl IntoView {
     let app = crate::state::get();
     let cfg = config::get();
-    let runs = config::feature_untracked("daemonUpdateRuns") == Some(true);
+    // The daemon answers `daemon.update.*` and takes update settings from owners only.
+    let owner = config::is_owner();
+    let runs = owner && config::feature_untracked("daemonUpdateRuns") == Some(true);
     let status = config::use_rpc(
         |c: DaemonClient| async move { ns(&c, "daemon.get_status.request", json!({})).await },
         Signal::derive(|| true),
@@ -1228,17 +1230,21 @@ pub fn DaemonUpdates() -> impl IntoView {
         <Banner
             ico=Ico::Upload
             title=Signal::derive(move || format!("{} runs {}", host.get(), version.get().unwrap_or_else(|| "an unknown version".to_owned())))
-            body="Pick a channel or an exact version, check, then update. The daemon restarts into the new version and rolls back on its own if it fails to start."
+            body=if owner {
+                "Pick a channel or an exact version, check, then update. The daemon restarts into the new version and rolls back on its own if it fails to start."
+            } else {
+                "Only an owner device can update this host. Ask an owner to update it, or to make this device an owner."
+            }
         />
         // One slot: the form gives way to the progress card for as long as a run is active.
-        <Show when=move || !updating.get()>
+        <Show when=move || owner && !updating.get()>
             <Section title="Update this host">
                 <Block>{move || view! { <HostUpdate version=version.get() on_started=on_started /> }}</Block>
             </Section>
         </Show>
         <super::updates::RunProgress run=Signal::derive(move || update.data.with(|u| u.as_ref().and_then(active_run).cloned())) />
         <ErrorLine text=Signal::derive(move || status.error.get().or_else(|| update.error.get())) />
-        <Section title="Updates">
+        {owner.then(|| view! { <Section title="Updates">
             {move || match auto.get() {
                 None => view! { <Row label="Automatic updates" hint="Configuration unavailable" /> }.into_any(),
                 Some(a) => {
@@ -1300,7 +1306,7 @@ pub fn DaemonUpdates() -> impl IntoView {
                     },
                 }) />
             </Row>
-        </Section>
+        </Section> })}
         <Section title="Service">
             <Row label="Restart daemon" hint=Signal::derive(move || restart.error.get().unwrap_or_else(|| "Interrupts active work and briefly disconnects this host".to_owned()))>
                 <Confirm

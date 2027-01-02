@@ -68,7 +68,7 @@ pub fn ResourcesStorage() -> impl IntoView {
             })}
         </Section>
         <Section title="Storage">
-            <Row label="Clean up disk space" hint="Analyse, clean by category and the disk map live in the Storage tool">
+            <Row label="Clean up disk space" hint="See what takes the space and remove what isn't needed">
                 <Button
                     label="Open Storage"
                     disabled=!crate::state::disk::available()

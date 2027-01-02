@@ -2573,6 +2573,103 @@
                               "additionalProperties": false
                             }
                           },
+                          "layouts": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string",
+                                  "maxLength": 64,
+                                  "pattern": "^[a-z0-9][a-z0-9_.-]*$"
+                                },
+                                "label": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 120
+                                },
+                                "description": {
+                                  "type": "string",
+                                  "maxLength": 200
+                                },
+                                "extends": {
+                                  "type": "string",
+                                  "maxLength": 64
+                                },
+                                "nav": {
+                                  "type": "string",
+                                  "maxLength": 32
+                                },
+                                "sessions": {
+                                  "type": "string",
+                                  "maxLength": 32
+                                },
+                                "side": {
+                                  "type": "string",
+                                  "maxLength": 32
+                                },
+                                "header": {
+                                  "type": "string",
+                                  "maxLength": 32
+                                },
+                                "composer": {
+                                  "type": "string",
+                                  "maxLength": 32
+                                },
+                                "usage": {
+                                  "type": "string",
+                                  "maxLength": 32
+                                },
+                                "surface": {
+                                  "type": "string",
+                                  "maxLength": 32
+                                },
+                                "aside": {
+                                  "type": "boolean"
+                                },
+                                "asidePlace": {
+                                  "type": "string",
+                                  "maxLength": 32
+                                },
+                                "columnSearch": {
+                                  "type": "boolean"
+                                },
+                                "statusInColumn": {
+                                  "type": "boolean"
+                                },
+                                "columnWidth": {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 4000
+                                },
+                                "railWidth": {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 4000
+                                },
+                                "timelineWidth": {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 4000
+                                },
+                                "gutter": {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 4000
+                                },
+                                "asideWidth": {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 4000
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "label"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
                           "badges": {
                             "type": "object",
                             "propertyNames": {
@@ -6281,6 +6378,9 @@
                                 },
                                 "agents": {
                                   "type": "number"
+                                },
+                                "tasksSince": {
+                                  "type": "string"
                                 }
                               },
                               "required": [
@@ -7678,6 +7778,9 @@
                             },
                             "agents": {
                               "type": "number"
+                            },
+                            "tasksSince": {
+                              "type": "string"
                             }
                           },
                           "required": [
@@ -14185,6 +14288,9 @@
                                 },
                                 "agents": {
                                   "type": "number"
+                                },
+                                "tasksSince": {
+                                  "type": "string"
                                 }
                               },
                               "required": [
@@ -20044,6 +20150,9 @@
                             },
                             "agents": {
                               "type": "number"
+                            },
+                            "tasksSince": {
+                              "type": "string"
                             }
                           },
                           "required": [
@@ -21226,6 +21335,9 @@
                                   },
                                   "agents": {
                                     "type": "number"
+                                  },
+                                  "tasksSince": {
+                                    "type": "string"
                                   }
                                 },
                                 "required": [
@@ -22623,6 +22735,9 @@
                                   },
                                   "agents": {
                                     "type": "number"
+                                  },
+                                  "tasksSince": {
+                                    "type": "string"
                                   }
                                 },
                                 "required": [
@@ -25884,6 +25999,9 @@
                                 },
                                 "agents": {
                                   "type": "number"
+                                },
+                                "tasksSince": {
+                                  "type": "string"
                                 }
                               },
                               "required": [
@@ -27108,6 +27226,9 @@
                                 },
                                 "agents": {
                                   "type": "number"
+                                },
+                                "tasksSince": {
+                                  "type": "string"
                                 }
                               },
                               "required": [
@@ -36623,6 +36744,9 @@
                                 },
                                 "agents": {
                                   "type": "number"
+                                },
+                                "tasksSince": {
+                                  "type": "string"
                                 }
                               },
                               "required": [
@@ -37848,6 +37972,9 @@
                                 },
                                 "agents": {
                                   "type": "number"
+                                },
+                                "tasksSince": {
+                                  "type": "string"
                                 }
                               },
                               "required": [
@@ -39045,6 +39172,9 @@
                               },
                               "agents": {
                                 "type": "number"
+                              },
+                              "tasksSince": {
+                                "type": "string"
                               }
                             },
                             "required": [
@@ -40671,6 +40801,9 @@
                                 "string",
                                 "null"
                               ]
+                            },
+                            "branchKept": {
+                              "type": "boolean"
                             }
                           },
                           "required": [
@@ -40942,6 +41075,9 @@
                                       "string",
                                       "null"
                                     ]
+                                  },
+                                  "branchKept": {
+                                    "type": "boolean"
                                   }
                                 },
                                 "required": [
@@ -40993,6 +41129,9 @@
                                     ]
                                   },
                                   "inUse": {
+                                    "type": "boolean"
+                                  },
+                                  "idle": {
                                     "type": "boolean"
                                   }
                                 },
@@ -41077,6 +41216,9 @@
                                     "buildCacheBytes": {
                                       "type": "number"
                                     },
+                                    "buildCachePrunableBytes": {
+                                      "type": "number"
+                                    },
                                     "reclaimableBytes": {
                                       "type": "number"
                                     }
@@ -41097,6 +41239,55 @@
                             },
                             "froggHomeBytes": {
                               "type": "number"
+                            },
+                            "owned": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "path": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "exists": {
+                                    "type": "boolean"
+                                  },
+                                  "bytes": {
+                                    "type": "number"
+                                  },
+                                  "entryCount": {
+                                    "type": "number"
+                                  },
+                                  "truncated": {
+                                    "type": "boolean"
+                                  },
+                                  "cleanable": {
+                                    "type": "boolean"
+                                  },
+                                  "reclaimableBytes": {
+                                    "type": [
+                                      "number",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "path",
+                                  "exists",
+                                  "bytes",
+                                  "entryCount",
+                                  "truncated",
+                                  "cleanable",
+                                  "reclaimableBytes"
+                                ],
+                                "additionalProperties": false
+                              }
                             }
                           },
                           "required": [
@@ -41332,6 +41523,12 @@
                               "type": "string",
                               "minLength": 1,
                               "maxLength": 4096
+                            },
+                            "allowOpen": {
+                              "type": "boolean"
+                            },
+                            "allowUnmerged": {
+                              "type": "boolean"
                             }
                           },
                           "required": [
@@ -47282,6 +47479,12 @@
                           },
                           "eligible": {
                             "type": "boolean"
+                          },
+                          "projectName": {
+                            "type": "string"
+                          },
+                          "lastActivityAt": {
+                            "type": "string"
                           }
                         },
                         "required": [
@@ -48474,6 +48677,9 @@
                                 },
                                 "agents": {
                                   "type": "number"
+                                },
+                                "tasksSince": {
+                                  "type": "string"
                                 }
                               },
                               "required": [
@@ -60714,6 +60920,9 @@
                           "isActive": {
                             "type": "boolean"
                           },
+                          "authKind": {
+                            "type": "string"
+                          },
                           "allowedModels": {
                             "type": "array",
                             "items": {
@@ -60946,6 +61155,9 @@
                           },
                           "isActive": {
                             "type": "boolean"
+                          },
+                          "authKind": {
+                            "type": "string"
                           },
                           "allowedModels": {
                             "type": "array",
@@ -61180,6 +61392,9 @@
                           "isActive": {
                             "type": "boolean"
                           },
+                          "authKind": {
+                            "type": "string"
+                          },
                           "allowedModels": {
                             "type": "array",
                             "items": {
@@ -61412,6 +61627,9 @@
                           },
                           "isActive": {
                             "type": "boolean"
+                          },
+                          "authKind": {
+                            "type": "string"
                           },
                           "allowedModels": {
                             "type": "array",
@@ -61646,6 +61864,9 @@
                           "isActive": {
                             "type": "boolean"
                           },
+                          "authKind": {
+                            "type": "string"
+                          },
                           "allowedModels": {
                             "type": "array",
                             "items": {
@@ -61879,6 +62100,9 @@
                           "isActive": {
                             "type": "boolean"
                           },
+                          "authKind": {
+                            "type": "string"
+                          },
                           "allowedModels": {
                             "type": "array",
                             "items": {
@@ -62111,6 +62335,9 @@
                           },
                           "isActive": {
                             "type": "boolean"
+                          },
+                          "authKind": {
+                            "type": "string"
                           },
                           "allowedModels": {
                             "type": "array",
@@ -62527,6 +62754,9 @@
                           "isActive": {
                             "type": "boolean"
                           },
+                          "authKind": {
+                            "type": "string"
+                          },
                           "allowedModels": {
                             "type": "array",
                             "items": {
@@ -62760,6 +62990,9 @@
                           "isActive": {
                             "type": "boolean"
                           },
+                          "authKind": {
+                            "type": "string"
+                          },
                           "allowedModels": {
                             "type": "array",
                             "items": {
@@ -62992,6 +63225,9 @@
                           },
                           "isActive": {
                             "type": "boolean"
+                          },
+                          "authKind": {
+                            "type": "string"
                           },
                           "allowedModels": {
                             "type": "array",

@@ -126,6 +126,51 @@ fn read(dir: &Path) -> Option<Value> {
     Some(v)
 }
 
+/// Just what [`last_activity`] needs, so the texts are skipped rather than kept in memory.
+#[derive(serde::Deserialize)]
+struct Times {
+    #[serde(default)]
+    sessions: Vec<SessionTimes>,
+}
+
+#[derive(serde::Deserialize)]
+struct SessionTimes {
+    #[serde(default)]
+    messages: Vec<MessageTime>,
+}
+
+#[derive(serde::Deserialize)]
+struct MessageTime {
+    role: Option<String>,
+    timestamp: Option<String>,
+}
+
+/// When the newest message of an archived workspace's chats was written, in epoch ms. None
+/// without a saved chat. Blocks on the file, once per version of it.
+pub fn last_activity(home: &Path, workspace_id: &str) -> Option<i64> {
+    type Seen = Mutex<HashMap<PathBuf, (SystemTime, Option<i64>)>>;
+    static SEEN: OnceLock<Seen> = OnceLock::new();
+    let seen = SEEN.get_or_init(Default::default);
+    let path = bundle_dir(home, workspace_id).join(MINIMAL_TRANSCRIPT_FILE);
+    let mtime = std::fs::metadata(&path).ok()?.modified().ok()?;
+    if let Some((at, last)) = seen.lock().unwrap().get(&path) {
+        if *at == mtime {
+            return *last;
+        }
+    }
+    let times: Times = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+    let last = times
+        .sessions
+        .iter()
+        .flat_map(|s| &s.messages)
+        // A cut is the app's own doing, and can come with the archiving.
+        .filter(|m| m.role.as_deref() != Some("cut"))
+        .filter_map(|m| archive_bundle::parse_iso_ms(m.timestamp.as_deref()?))
+        .max();
+    seen.lock().unwrap().insert(path, (mtime, last));
+    last
+}
+
 /// Writes the minimal `transcript.json` for archived workspaces that have none (archived
 /// before bundles existed), from the agents the hub still holds. Runs in the background.
 pub fn backfill(
@@ -584,6 +629,32 @@ mod tests {
             missing.reply["message"]["payload"]["error"],
             "Archived chat not found"
         );
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn last_activity_is_the_newest_message_of_any_chat() {
+        let home = std::env::temp_dir().join(format!("frogg-chats-{}", uuid::Uuid::new_v4()));
+        assert_eq!(last_activity(&home, "w1"), None);
+        let dir = bundle_dir(&home, "w1");
+        std::fs::create_dir_all(&dir).unwrap();
+        let said = |role: &str, at: &str| json!({ "role": role, "text": "x", "timestamp": at });
+        let transcript = |messages: Value| {
+            json!({ "sessions": [{ "messages": messages },
+                { "messages": [said("user", "2026-01-02T00:00:00.000Z"), said("user", "t")] }] })
+        };
+        let messages = json!([
+            said("assistant", "2026-01-03T00:00:00Z"),
+            said("cut", "2026-01-09T00:00:00.000Z")
+        ]);
+        std::fs::write(
+            dir.join(MINIMAL_TRANSCRIPT_FILE),
+            transcript(messages).to_string(),
+        )
+        .unwrap();
+        let day = 86_400_000;
+        let start = archive_bundle::parse_iso_ms("2026-01-01T00:00:00.000Z").unwrap();
+        assert_eq!(last_activity(&home, "w1"), Some(start + 2 * day));
         let _ = std::fs::remove_dir_all(home);
     }
 

@@ -41,6 +41,7 @@ pub const RECORD_KEYS: &[&str] = &[
     "interruptedTurn",
     // Written by this daemon only; Node drops them. Last, so the rest keeps Node's order.
     "cleanCutChain",
+    "heldCutSummary",
     "usageOwner",
     "usagePeople",
     "lastReplyPreview",
@@ -474,11 +475,12 @@ mod tests {
     #[test]
     fn parse_keeps_what_only_this_daemon_writes() {
         let record = parse_record(&json!({
-            "cleanCutChain": [{ "summary": "s" }], "usageOwner": "u1", "usagePeople": ["u1"],
+            "cleanCutChain": [{ "summary": "s" }], "heldCutSummary": "h", "usageOwner": "u1", "usagePeople": ["u1"],
             "id": "a", "provider": "p", "cwd": "/", "createdAt": "c", "updatedAt": "u",
         }))
         .unwrap();
         assert_eq!(record.fields["cleanCutChain"][0]["summary"], "s");
+        assert_eq!(record.fields["heldCutSummary"], "h");
         assert_eq!(record.fields["usageOwner"], "u1");
         assert_eq!(record.fields["usagePeople"], json!(["u1"]));
         let last = record.fields.keys().next_back();

@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use frogg_client_core::protocol::inbound;
 use frogg_client_core::{CreateTerminalOptions, DaemonClient, FileUploadInput};
+use futures::FutureExt as _;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde::Deserialize;
@@ -18,7 +19,8 @@ use crate::components::{
     use_presence, Button, ButtonKind, Ico, Icon, ModelPicker, Seg, Select, SelectOption,
     ThinkingSwitch,
 };
-use crate::native::{self, PickedFile};
+use crate::native;
+use crate::native::picked::{check_limit, PickedFile};
 use crate::state::projects::{self, build, conv, err, Project};
 use crate::state::sessions::provider_label;
 use crate::state::{Conn, Tool};
@@ -145,12 +147,17 @@ const PROVIDER_POLL_MS: i32 = 1_000;
 /// The providers to offer, and what is still missing: the host answers while it is still
 /// asking some of them.
 #[derive(Debug, Default)]
-struct Offered {
-    ready: Vec<ProviderEntry>,
+pub(crate) struct Offered {
+    pub ready: Vec<ProviderEntry>,
     /// A provider is still being asked.
     loading: bool,
     /// One listed ahead of the first ready one is, so the default pick may still change.
     first_open: bool,
+}
+
+/// The project is the one the sandbox has, on its own checkout, with the agent the owner allowed.
+fn sandboxed() -> bool {
+    crate::state::guest::on_untracked()
 }
 
 fn offered(snapshot: &Value) -> Offered {
@@ -171,9 +178,10 @@ fn offered(snapshot: &Value) -> Offered {
     out
 }
 
-async fn read_providers(c: &DaemonClient) -> Result<Offered, String> {
+pub(crate) async fn read_providers(c: &DaemonClient) -> Result<Offered, String> {
     let snap = c.get_providers_snapshot(None, None).await.map_err(err)?;
-    Ok(offered(&conv(&snap)?))
+    // A sandbox offers what its owner allowed; it is always the active host.
+    Ok(offered(&crate::state::guest::limit(conv(&snap)?)))
 }
 
 /// One branch of a checkout, as the base picker lists it.
@@ -480,7 +488,10 @@ pub fn parse_flags(text: &str) -> Result<BTreeMap<String, Option<String>>, Strin
 
 // ---- attachments ----
 
-#[derive(Clone, Debug, PartialEq)]
+/// Pictures up to this size go to the model inline.
+const INLINE_IMAGE_MAX: u64 = 5 * 1024 * 1024;
+
+#[derive(Clone)]
 struct Draft {
     id: u32,
     file: PickedFile,
@@ -489,7 +500,7 @@ struct Draft {
 impl Draft {
     /// Small images go to the model inline; everything else is uploaded as a file.
     fn inline_image(&self) -> bool {
-        self.file.mime.starts_with("image/") && self.file.size <= 5 * 1024 * 1024
+        self.file.mime.starts_with("image/") && self.file.size <= INLINE_IMAGE_MAX
     }
 }
 
@@ -528,15 +539,11 @@ async fn prepare(c: &DaemonClient, drafts: &[Draft]) -> Result<(Vec<Value>, Vec<
     let mut attachments = Vec::new();
     for d in drafts {
         if d.inline_image() {
-            images.push(json!({ "data": base64(&d.file.bytes), "mimeType": d.file.mime }));
+            let bytes = d.file.bytes(INLINE_IMAGE_MAX).await?;
+            images.push(json!({ "data": base64(&bytes), "mimeType": d.file.mime }));
             continue;
         }
-        let bytes = d.file.bytes.clone();
-        let read = move |start: u64, end: u64| {
-            let s = (start as usize).min(bytes.len());
-            let e = (end as usize).min(bytes.len());
-            bytes[s..e].to_vec()
-        };
+        let read = |start, end| d.file.read(start, end).boxed_local();
         let res = c
             .upload_file_stream(FileUploadInput {
                 file_name: d.file.name.clone(),
@@ -695,7 +702,7 @@ impl Form {
     }
 
     fn worktree(&self) -> bool {
-        self.agent() && self.is_git() && self.isolation.get() == "worktree"
+        !sandboxed() && self.agent() && self.is_git() && self.isolation.get() == "worktree"
     }
 
     fn branch(&self) -> String {
@@ -716,7 +723,8 @@ impl Form {
     }
 
     fn flags_supported(&self) -> bool {
-        self.entry().is_some_and(|e| e.provider == "claude")
+        !sandboxed()
+            && self.entry().is_some_and(|e| e.provider == "claude")
             && self
                 .client()
                 .is_some_and(|c| c.has_feature("claudeExtraArgs"))
@@ -1047,6 +1055,9 @@ pub fn NewSession() -> impl IntoView {
             return;
         }
         f.host_id.set(app.hosts.active_id.get_untracked());
+        if sandboxed() {
+            f.kind.set("agent".into());
+        }
         if let Some(p) = ui.new_session_project.get_untracked() {
             f.project_id.set(Some(p));
             ui.new_session_project.set(None);
@@ -1143,7 +1154,7 @@ pub fn NewSession() -> impl IntoView {
     Effect::new(move |_| {
         f.branches.set(None);
         f.branch_paths.set(HashMap::new());
-        if !open.get() {
+        if !open.get() || sandboxed() {
             return;
         }
         let Some(p) = f.project().filter(|p| p.is_git()) else {
@@ -1193,7 +1204,7 @@ pub fn NewSession() -> impl IntoView {
                     format!("worktree · {} from {}", f.branch(), f.base.get())
                 }
             });
-        } else if let Some(p) = f.project() {
+        } else if let Some(p) = f.project().filter(|_| !sandboxed()) {
             parts.push(format!("in {}", p.project_root_path));
         }
         parts.join(" · ")
@@ -1222,6 +1233,7 @@ pub fn NewSession() -> impl IntoView {
     };
     let label = move || {
         match (f.agent(), f.busy.get()) {
+            (true, false) if sandboxed() => "Start chat",
             (true, false) => "Create session",
             (true, true) => "Creating…",
             (false, false) => "Open terminal",
@@ -1241,7 +1253,7 @@ pub fn NewSession() -> impl IntoView {
                                 <button class="icon-btn" aria-label="Close" on:click=move |_| close()>
                                     <Icon ico=Ico::X size=20.0 />
                                 </button>
-                                <span class="t-display ns-heading">"New session"</span>
+                                <span class="t-display ns-heading">{if sandboxed() { "New chat" } else { "New session" }}</span>
                             </div>
                             <div class="ns-phone-content">
                                 <Fields f=f phone=true />
@@ -1457,10 +1469,21 @@ fn Fields(f: Form, phone: bool, #[prop(optional)] on_close: Option<Callback<()>>
             }
         });
     };
+    // Drops the files over the device's limit, saying why.
+    let within_limit = move |mut files: Vec<PickedFile>| {
+        files.retain(|x| match check_limit(&x.name, x.size) {
+            Ok(()) => true,
+            Err(e) => {
+                f.error.set(Some(e));
+                false
+            }
+        });
+        files
+    };
     // Pasted or dropped pictures and files join the drafts (ui-next 268ce86e).
     let add_drafts = move |files: Vec<web_sys::File>| {
         spawn_local(async move {
-            let files = crate::views::chat::composer::read_files(files).await;
+            let files = within_limit(crate::views::chat::composer::read_files(files).await);
             f.drafts.update(|d| {
                 let base = d.iter().map(|x| x.id).max().unwrap_or(0);
                 for (next, file) in (base + 1..).zip(files) {
@@ -1479,7 +1502,7 @@ fn Fields(f: Form, phone: bool, #[prop(optional)] on_close: Option<Callback<()>>
             match native::pick_files(true).await {
                 Ok(files) => f.drafts.update(|d| {
                     let base = d.iter().map(|x| x.id).max().unwrap_or(0);
-                    for (next, file) in (base + 1..).zip(files) {
+                    for (next, file) in (base + 1..).zip(within_limit(files)) {
                         d.push(Draft { id: next, file });
                     }
                 }),
@@ -1505,7 +1528,8 @@ fn Fields(f: Form, phone: bool, #[prop(optional)] on_close: Option<Callback<()>>
         }
         .into_any()
     };
-    let many_hosts = move || app.hosts.hosts.with(|h| h.len() > 1);
+    let sandboxed = sandboxed();
+    let many_hosts = move || !sandboxed && app.hosts.hosts.with(|h| h.len() > 1);
     let kind_seg = move || {
         view! { <Seg options=kinds.get_value() value=f.kind on_change=Callback::new(move |v| f.kind.set(v)) /> }
             .into_any()
@@ -1701,9 +1725,9 @@ fn Fields(f: Form, phone: bool, #[prop(optional)] on_close: Option<Callback<()>>
         let extras = RwSignal::new(false);
         return view! {
             <div class="ns-strip">
-                <span class="t-display ns-heading">"New session"</span>
+                <span class="t-display ns-heading">{if sandboxed { "New chat" } else { "New session" }}</span>
                 <Show when=many_hosts>{host_select()}</Show>
-                {kind_seg()}
+                {(!sandboxed).then(kind_seg)}
                 <span class="grow1"></span>
                 <Show when=move || f.agent()>
                     <input
@@ -1718,7 +1742,7 @@ fn Fields(f: Form, phone: bool, #[prop(optional)] on_close: Option<Callback<()>>
                     <Icon ico=Ico::X size=16.0 />
                 </button>
             </div>
-            <div class="ns-split">
+            <div class="ns-split" class:solo=sandboxed>
                 <div class="ns-main">
                     {browser()}
                     <Show when=move || f.agent()>{prompt_box()}</Show>
@@ -1737,7 +1761,7 @@ fn Fields(f: Form, phone: bool, #[prop(optional)] on_close: Option<Callback<()>>
                     </Show>
                     {error_box()}
                 </div>
-                <div class="ns-side">
+                {(!sandboxed).then(|| view! { <div class="ns-side">
                     <div class="ns-card cut">
                         <span class="t-label">"Workspace"</span>
                         <Row label="Project" phone=false>
@@ -1772,7 +1796,7 @@ fn Fields(f: Form, phone: bool, #[prop(optional)] on_close: Option<Callback<()>>
                             </div>
                         </Show>
                     </Show>
-                </div>
+                </div> })}
             </div>
         }
         .into_any();
@@ -1781,7 +1805,7 @@ fn Fields(f: Form, phone: bool, #[prop(optional)] on_close: Option<Callback<()>>
         <Show when=many_hosts>
             <Row label="Host" phone=phone>{host_select()}</Row>
         </Show>
-        <Row label="Type" phone=phone>{kind_seg()}</Row>
+        {(!sandboxed).then(|| view! { <Row label="Type" phone=phone>{kind_seg()}</Row>
         <Row label="Project" phone=phone>
             <div class="ns-project-row" class:phone=phone>
                 <div class="ns-select" style=format!("width:{}", width(260))>{project_select()}</div>
@@ -1793,7 +1817,7 @@ fn Fields(f: Form, phone: bool, #[prop(optional)] on_close: Option<Callback<()>>
         {browser()}
         <Show when=move || f.agent() && f.is_git()>
             <Row label="Isolation" phone=phone>{isolation_seg(false)}</Row>
-        </Show>
+        </Show> })}
         <Show when=move || f.worktree()>
             <Row label="Start from" phone=phone>{branch_row()}</Row>
         </Show>
@@ -1874,7 +1898,12 @@ fn AgentFields(f: Form, phone: bool, extras_only: bool) -> impl IntoView {
                 .collect(),
         )
     };
-    let account_choices_now = Memo::new(move |_| f.entry().as_ref().and_then(account_choices));
+    let account_choices_now = Memo::new(move |_| {
+        f.entry()
+            .filter(|_| !sandboxed())
+            .as_ref()
+            .and_then(account_choices)
+    });
     let account_options = move || {
         opts(
             account_choices_now
@@ -1971,7 +2000,8 @@ fn AgentFields(f: Form, phone: bool, extras_only: bool) -> impl IntoView {
         </Show>
         // The host runs Claude but its daemon predates extra flags: say why the field is missing.
         <Show when=move || {
-            f.entry().is_some_and(|e| e.provider == "claude")
+            !sandboxed()
+                && f.entry().is_some_and(|e| e.provider == "claude")
                 && f.host_conn() == Conn::Online
                 && f.client().is_some_and(|c| !c.has_feature("claudeExtraArgs"))
         }>
@@ -1979,7 +2009,7 @@ fn AgentFields(f: Form, phone: bool, extras_only: bool) -> impl IntoView {
                 <span class="ns-gate-hint">"This host's daemon is too old for extra flags. Update it in Settings › Daemon."</span>
             </Row>
         </Show>
-        {f.launch.get_value().map(|l| view! {
+        {f.launch.get_value().filter(|_| !sandboxed()).map(|l| view! {
             <launch::LaunchFeatures launch=l phone=phone row=launch_row />
         })}
     }
@@ -1988,7 +2018,12 @@ fn AgentFields(f: Form, phone: bool, extras_only: bool) -> impl IntoView {
 /// Provider, model, mode and thinking as compact chip selects in the prompt footer (wide layouts).
 #[component]
 fn AgentChips(f: Form) -> impl IntoView {
-    let accounts = Memo::new(move |_| f.entry().as_ref().and_then(account_choices));
+    let accounts = Memo::new(move |_| {
+        f.entry()
+            .filter(|_| !sandboxed())
+            .as_ref()
+            .and_then(account_choices)
+    });
     let providers = move || {
         opts(
             f.providers

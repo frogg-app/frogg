@@ -1,6 +1,7 @@
-//! Hands the UI the one brand setting it enforces itself: whether plugins may be linked from a
-//! folder (`plugins.developerMode` in the brand's `brand.json`). The brand is `FROGG_BRAND_DIR`,
-//! relative to the repository, as for the daemon; without it, `brands/frogg`.
+//! Hands the UI the brand settings it needs itself: whether plugins may be linked from a folder
+//! (`plugins.developerMode` in the brand's `brand.json`) and whether the build has guest access
+//! (`guestAccess.enabled`). The brand is `FROGG_BRAND_DIR`, relative to the repository, as for the
+//! daemon; without it, `brands/frogg`.
 
 use std::path::Path;
 
@@ -20,5 +21,11 @@ fn main() {
     println!(
         "cargo:rustc-env=FROGG_UI_PLUGIN_DEVELOPER_MODE={}",
         if allowed { "allowed" } else { "forbidden" }
+    );
+    // Read as `env!("FROGG_UI_GUEST_ACCESS") == "enabled"`. Off unless the brand says exactly `true`.
+    let guests = brand["guestAccess"]["enabled"] == true;
+    println!(
+        "cargo:rustc-env=FROGG_UI_GUEST_ACCESS={}",
+        if guests { "enabled" } else { "disabled" }
     );
 }

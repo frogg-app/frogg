@@ -1306,6 +1306,9 @@ export const AgentSnapshotPayloadSchema = z.object({
       subagents: z.number(),
       tasks: z.number(),
       agents: z.number(),
+      // COMPAT(backgroundTasksSince): added in v1.8.0, remove after 2027-12-30.
+      // When the oldest of `tasks` started. Absent without any, and from older daemons.
+      tasksSince: z.string().optional(),
     })
     .optional(),
   // COMPAT(cleanCutRunning): added in v1.8.0, remove after 2027-12-26.
@@ -2135,7 +2138,7 @@ export type DaemonStorageGetStatusRequest = z.infer<typeof DaemonStorageGetStatu
 export const DaemonStorageScanRequestSchema = z.object({
   type: z.literal("daemon.storage.scan.request"),
   requestId: z.string(),
-  /** Bypass the daemon's size cache. */
+  /** Scan again even if a report from the last few minutes is at hand. */
   refresh: z.boolean().optional(),
 });
 export type DaemonStorageScanRequest = z.infer<typeof DaemonStorageScanRequestSchema>;
@@ -2157,6 +2160,10 @@ export const StorageCleanupTargetSchema = z.object({
   kind: z.enum(["worktree", "build_cache", "docker_build_cache", "path"]),
   /** Absolute path; `"docker"` for docker_build_cache. */
   path: z.string().min(1).max(4096),
+  /** build_cache: also when its worktree is open, as long as nothing runs there. */
+  allowOpen: z.boolean().optional(),
+  /** worktree: also when its branch is not merged. The branch is kept. */
+  allowUnmerged: z.boolean().optional(),
 });
 export type StorageCleanupTarget = z.infer<typeof StorageCleanupTargetSchema>;
 
@@ -2687,6 +2694,11 @@ export const ProviderAccountListRequestMessageSchema = z.object({
   provider: AgentProviderSchema.optional(),
   /** Also list accounts whose `preferences.hidden` is set. Older daemons ignore it. */
   includeHidden: z.boolean().optional(),
+  /**
+   * Also list the API keys and local servers of the providers a sandbox can run
+   * (`key:<providerId>`). They cannot be renamed, signed out or picked for a session.
+   */
+  includeKeyAccounts: z.boolean().optional(),
   requestId: z.string(),
 });
 
@@ -3235,6 +3247,9 @@ export const WorkspaceArchiveEntrySchema = z.object({
   hasSnapshot: z.boolean(),
   merged: z.boolean(),
   eligible: z.boolean(),
+  projectName: z.string().optional(),
+  // When the newest message of its chats was written; absent when none was saved.
+  lastActivityAt: z.string().optional(),
 });
 
 export const WorkspaceArchiveListResponseSchema = z.object({
@@ -5049,6 +5064,21 @@ export const ServerInfoStatusPayloadSchema = z
     // COMPAT(desktopManaged): added in v0.1.X, remove optional parsing after 2027-01-16.
     desktopManaged: z.boolean().optional(),
     capabilities: ServerCapabilitiesFromUnknownSchema.optional(),
+    // COMPAT(guest): added in v1.8.0-next.55. Only from a guest daemon: who signed in and what
+    // they may run (docs/plans/guest-access.md).
+    guest: z
+      .object({
+        username: z.string(),
+        grants: z.array(
+          z.object({
+            provider: z.string(),
+            models: z.array(z.string()),
+            maxEffort: z.string().optional(),
+            login: z.enum(["guest", "copied"]).optional().catch(undefined),
+          }),
+        ),
+      })
+      .optional(),
     // COMPAT(chats): added in v1.5.57, remove optional after 2027-09-26.
     // Providers that can run in a chat; present when features.chats is.
     chatProviders: z.array(z.string()).optional(),
@@ -5250,6 +5280,8 @@ export const ServerInfoStatusPayloadSchema = z
         devDaemonRebuild: z.boolean().optional(),
         // COMPAT(bugReport): added in v1.8.0-next.19, remove gate after 2027-12-31.
         bugReport: z.boolean().optional(),
+        // COMPAT(guestAccess): added in v1.8.0-next.55: guests.* (sandboxes), told to an owner only.
+        guestAccess: z.boolean().optional(),
         // COMPAT(agentForkContext): added in v0.1.102, remove gate after 2026-12-28.
         agentForkContext: z.boolean().optional(),
         // COMPAT(agentForkContextCursor): added in v0.1.108, remove gate after 2027-01-14.
@@ -6850,8 +6882,10 @@ export const StorageWorktreeSchema = z.object({
     })
     .nullable(),
   cleanable: z.boolean(),
-  /** uncommitted | in_use | locked | unmerged | unknown_state; null when cleanable. */
+  /** uncommitted | in_use | locked | holds_worktree | unmerged | unknown_state; null when cleanable. */
   cleanBlockedReason: z.string().nullable(),
+  /** Blocked only as `unmerged`, and its branch keeps the commits: `allowUnmerged` removes it. */
+  branchKept: z.boolean().optional(),
 });
 
 /** Server push to the client that sent the scan request; precedes its response. */
@@ -6864,7 +6898,7 @@ export const DaemonStorageScanProgressSchema = z.object({
     phase: z.string(),
     node: StorageNodeSchema.nullable(),
     /**
-     * `git` phase: one worktree's git, age and merge state, streamed after every size is in.
+     * `git` phase: one worktree's git, age and merge state, as soon as it is read.
      * Absent on older daemons, which read git state before measuring.
      */
     worktree: StorageWorktreeSchema.nullable().optional(),
@@ -6905,6 +6939,8 @@ export const StorageReportSchema = z.object({
       worktreePath: z.string().nullable(),
       projectRoot: z.string().nullable(),
       inUse: z.boolean(),
+      /** In use only because it is open in Frogg, with nothing running: `allowOpen` removes it. */
+      idle: z.boolean().optional(),
     }),
   ),
   sessions: z.array(
@@ -6927,10 +6963,14 @@ export const StorageReportSchema = z.object({
       containersBytes: z.number(),
       volumesBytes: z.number(),
       buildCacheBytes: z.number(),
+      /** What pruning the build cache frees. */
+      buildCachePrunableBytes: z.number().optional(),
       reclaimableBytes: z.number(),
     })
     .nullable(),
   froggHomeBytes: z.number(),
+  /** Frogg's own areas, as `daemon.storage.list` gives them, without the worktrees. */
+  owned: z.array(OwnedStorageCategorySchema).optional(),
 });
 export type StorageReport = z.infer<typeof StorageReportSchema>;
 

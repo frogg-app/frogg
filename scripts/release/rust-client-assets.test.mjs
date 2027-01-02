@@ -62,6 +62,24 @@ test("the feed lists only signed updater bundles, under Tauri's platform keys", 
   );
 });
 
+test("a signed deb has its own feed entry and leaves the AppImage as the Linux default", () => {
+  const deb = `Frogg-Next-${V}-linux-x86_64.deb`;
+  const appImage = `Frogg-Next-${V}-linux-x64.AppImage`;
+  const { platforms } = buildRustClientFeed({
+    version: V,
+    names: [deb, appImage],
+    signatures: { [`${deb}.sig`]: "deb\n", [`${appImage}.sig`]: "app\n" },
+    repo: "r/r",
+    tag: "t",
+    pubDate: "",
+  });
+  assert.deepEqual(platforms["linux-x86_64-deb"], {
+    signature: "deb",
+    url: `https://github.com/r/r/releases/download/t/${deb}`,
+  });
+  assert.equal(platforms["linux-x86_64"].signature, "app");
+});
+
 test("the CLI copies, checksums and writes a feed only when signed", () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "rs-assets-"));
   try {
