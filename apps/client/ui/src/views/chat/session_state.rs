@@ -212,7 +212,7 @@ pub async fn send_queued(agent_id: String) -> Result<(), String> {
     };
     drop_queued(&agent_id);
     let client = crate::state::config::need();
-    let res = super::composer::send(&agent_id, &q.text, &q.atts).await;
+    let res = super::composer::send(&agent_id, &q.text, &q.atts, &q.people).await;
     match (&res, client) {
         (Err(_), _) => store().queue.update(|m| {
             m.insert(agent_id.clone(), Queued { failed: true, ..q });
@@ -700,7 +700,11 @@ mod tests {
         let told = super::super::people::still_named(&q.text, &q.people);
         assert_eq!(
             told,
-            vec![(Pick::Mention, vec!["ada".to_owned(), "bo".to_owned()])]
+            vec![super::super::people::Named {
+                kind: Pick::Mention,
+                users: vec!["ada".to_owned(), "bo".to_owned()],
+                devices: Vec::new(),
+            }]
         );
         assert!(!q.failed);
     }

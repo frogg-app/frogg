@@ -57,6 +57,10 @@ picker beside **Model**; providers that can't switch mid-turn apply it from the 
   output goes to the agent along with your next message. Commands are stopped after two
   minutes; the last 30,000 characters of output are kept. This works with every provider and
   needs a daemon that supports it.
+- **`@name`** names a person or a paired device; they get a notification that opens the
+  session. A message that *starts* with one is for them: it shows in the conversation without
+  starting a turn, and the agent reads it as context with your next message. Slash commands
+  sent in between run as usual, and the context waits for the message after them.
 - Sending from the expanded composer folds it back to its small size.
 
 In Frogg Next, what you attached shows on your message in the conversation: pictures inline,

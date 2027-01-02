@@ -111,6 +111,8 @@ pub fn now_ms() -> i64 {
 
 pub struct IdentityStore {
     conn: Mutex<Connection>,
+    /// When each sender last named devices, for the mention rate limit (`mentions.rs`).
+    pub(super) device_mentions: Mutex<Vec<(String, i64)>>,
 }
 
 fn level_str(role: Role) -> &'static str {
@@ -181,6 +183,7 @@ impl IdentityStore {
         )?;
         Ok(Self {
             conn: Mutex::new(conn),
+            device_mentions: Mutex::default(),
         })
     }
 

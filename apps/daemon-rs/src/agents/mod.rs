@@ -35,6 +35,7 @@ pub mod codex;
 mod diagnostics;
 mod features;
 mod guest;
+mod held_note;
 pub mod idle;
 mod item_limit;
 mod legacy;
@@ -3833,6 +3834,8 @@ impl Hub {
         };
         // `!cmd` from the user: run beside the agent, whatever it is doing.
         let shell = shell_escape::command(message).filter(|_| from_user && sender_agent.is_none());
+        // A message to a person, not the agent: shown, and held for the next real prompt.
+        let note = held_note::is_note(message) && from_user && sender_agent.is_none();
         let agent = state.agents.get_mut(&id).unwrap();
         if agent.record.get("archivedAt").is_some_and(|v| !v.is_null()) {
             return Err("Agent is archived".into());
@@ -3856,11 +3859,14 @@ impl Hub {
             let list = message.get(*key).and_then(Value::as_array);
             list.is_some_and(|a| !a.is_empty())
         });
-        let aside =
-            (agent.status == "running" && shell.is_none() && sender_agent.is_none() && !attached)
-                .then(|| provider.out_of_band(&id, &text))
-                .flatten();
-        let beside = shell.is_some() || aside.is_some();
+        let aside = (agent.status == "running"
+            && shell.is_none()
+            && !note
+            && sender_agent.is_none()
+            && !attached)
+            .then(|| provider.out_of_band(&id, &text))
+            .flatten();
+        let beside = shell.is_some() || note || aside.is_some();
         if !beside
             && interrupt
             && agent.status == "running"
@@ -3917,7 +3923,7 @@ impl Hub {
         let mut summary = summary.or_else(|| held?.as_str().map(str::to_owned));
         let at = now();
         // The first real prompt still titles the session and takes a cut's summary along.
-        if shell.is_none() {
+        if shell.is_none() && !note {
             agent.record.insert("lastUserMessageAt".into(), json!(at));
             // `/clear` empties the provider's context too (`resetUsageOnClear`).
             if text.trim() == "/clear" {
@@ -3950,6 +3956,7 @@ impl Hub {
         if let Some(owner) = message
             .get(crate::identity::usage::OWNER_KEY)
             .and_then(Value::as_str)
+            .filter(|_| !note)
         {
             let mut people: Vec<Value> = agent
                 .record
@@ -3980,10 +3987,26 @@ impl Hub {
         if !files.is_empty() {
             item["files"] = Value::Array(files);
         }
+        if note {
+            item[held_note::KEY] = json!(true);
+        }
         let row_turn = agent.active_turn.as_ref().map(|t| t.0.clone());
         let shown = item.clone();
         let event = self.append_row(agent, &id, item, row_turn);
         self.emit(&id, EventKind::Stream, event);
+        if note {
+            let said = crate::workspaces::auto_name::prompt_with_attachments(
+                &text,
+                message.get("attachments"),
+            );
+            held_note::hold(
+                &mut agent.record,
+                shown.get("sender"),
+                &said,
+                shown.get("images"),
+            );
+            self.sent.record_note(&id, &shown, &at);
+        }
         if beside {
             let cwd = agent.str("cwd").unwrap_or("").to_string();
             self.persist(agent);
@@ -4002,6 +4025,11 @@ impl Hub {
                 &text,
                 message.get("attachments"),
             ));
+        // As with the output, a slash command goes alone and the notes wait.
+        let (prompt, images) = match is_slash_command(&prompt) {
+            true => (prompt, images),
+            false => held_note::take(&mut agent.record, prompt, images),
+        };
         let prompt = if opens_side_chat {
             side_chat::first_prompt(&prompt, agent.side_context.take().as_deref())
         } else {

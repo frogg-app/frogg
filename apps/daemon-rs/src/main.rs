@@ -3032,6 +3032,15 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, mut client: Clie
                             break;
                         }
                     }
+                    device_rpc::DeviceEvent::MentionDevice(device_id, mention) => {
+                        if device_id == bound {
+                            let frame = json!({ "type": "session", "message": {
+                                "type": "mention.new", "payload": mention } });
+                            if socket.send(Message::Text(frame.to_string())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
                     // Only the mentioned user's own devices hear about it.
                     device_rpc::DeviceEvent::Mention(user_id, mention) => {
                         let mine = state.home.as_deref()

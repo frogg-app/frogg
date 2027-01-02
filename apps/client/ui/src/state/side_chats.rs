@@ -288,7 +288,8 @@ impl SideChats {
             this.put(session);
             this.change(&key, |w| w.agent = Some(id.clone()));
             if let Some((text, atts)) = first {
-                let sent = crate::views::chat::composer::send_on(&client, &id, &text, &atts).await;
+                let sent =
+                    crate::views::chat::composer::send_on(&client, &id, &text, &atts, &[]).await;
                 if let Err(e) = sent {
                     crate::views::chat::toast_err("Message not sent", e);
                 }

@@ -796,6 +796,57 @@ async fn a_shell_command_runs_beside_the_agent_and_its_output_goes_along_next() 
 }
 
 #[tokio::test]
+async fn a_message_to_a_person_waits_for_the_next_prompt() {
+    let home = temp_home();
+    let probe = Arc::new(Probe::default());
+    let hub = Hub::load_with(&home, vec![probe.clone()]);
+    let id = probe_agent(&hub, home.to_str().unwrap(), json!({})).await;
+    // A 1x1 stand-in; only its bytes travel.
+    let note = |text: &str| {
+        json!({ "type": "send_agent_message_request", "requestId": "s", "agentId": id,
+            "text": text, "toPeople": true, "images": [{ "data": "AAAA", "mimeType": "image/png" }] })
+    };
+    for text in ["@Ada look", "@Ada and this"] {
+        let sent = call(&hub, &conn(), note(text)).await;
+        assert_eq!(sent["payload"]["accepted"], true, "{sent}");
+    }
+    {
+        let state = hub.state.lock().unwrap();
+        let agent = &state.agents[&id];
+        assert_eq!(agent.status, "idle");
+        let row = &agent.timeline.rows.last().unwrap().item;
+        assert_eq!(row["text"], "@Ada and this");
+        assert_eq!(row["toPeople"], true);
+        assert!(!hub.snapshot(agent).to_string().contains("and this"));
+    }
+    assert!(probe.inputs.lock().unwrap().is_empty());
+
+    // Commands stay first in their prompt, however many follow; the notes keep waiting.
+    for command in ["/compact", "/review the diff", "/plugin:do it"] {
+        run(&hub, &id, json!({ "text": command })).await;
+        let input = probe.inputs.lock().unwrap().pop().unwrap();
+        assert_eq!(input.prompt, command);
+        assert!(input.images.is_empty());
+    }
+    run(&hub, &id, json!({ "text": "fix it" })).await;
+    let input = probe.inputs.lock().unwrap().pop().unwrap();
+    let (first, second) = (
+        input.prompt.find("@Ada look").unwrap(),
+        input.prompt.find("@Ada and this").unwrap(),
+    );
+    assert!(
+        first < second
+            && input
+                .prompt
+                .ends_with("</messages_between_people>\n\nfix it")
+    );
+    assert_eq!(input.images.len(), 2);
+    assert_eq!(input.images[0].data, "AAAA");
+    run(&hub, &id, json!({ "text": "again" })).await;
+    assert_eq!(probe.inputs.lock().unwrap().pop().unwrap().prompt, "again");
+}
+
+#[tokio::test]
 async fn what_a_terminal_adds_to_a_chat_is_shown() {
     let home = temp_home();
     let hub = Hub::load(&home);

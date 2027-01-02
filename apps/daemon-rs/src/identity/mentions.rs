@@ -1,6 +1,6 @@
 //! `users.directory`, `mention.*` and `notify.prefs.*` (user-profiles plan, phase 3).
 //!
-//! The composer resolves `@name` to a user id (from `users.directory`) and, once the
+//! The composer resolves `@name` to a user or device id (from `users.directory`) and, once the
 //! message is sent, posts `mention.create`. The daemon records each mention in the
 //! target's inbox and routes it by their preferences:
 //! - in quiet hours nothing is pushed or pinged; it only lands in the inbox;
@@ -8,6 +8,9 @@
 //!   service, to their phones with no app connected (`push/native.rs`); and `discord`
 //!   drops a tag request in `identity/mention-outbox/` for the Discord listener, only
 //!   when the user has a *verified* Discord identifier.
+//!
+//! A device can be named on its own, with or without a profile: only it is pushed or pinged,
+//! by its person's preferences if it has one. Nothing goes to an inbox or Discord then.
 //!
 //! Viewers may mention; assigning needs developer+. Senders are rate limited.
 
@@ -172,13 +175,20 @@ impl IdentityStore {
     }
 
     fn mentions_from_since(&self, sender: &str, since: i64) -> i64 {
-        self.conn()
+        let devices = {
+            let mut named = self.device_mentions.lock().unwrap();
+            named.retain(|(_, at)| *at >= since);
+            named.iter().filter(|(s, _)| s == sender).count() as i64
+        };
+        let users: i64 = self
+            .conn()
             .query_row(
                 "SELECT COUNT(*) FROM mentions WHERE (from_user = ?1 OR from_device = ?1) AND created_at >= ?2",
                 params![sender, since],
                 |r| r.get(0),
             )
-            .unwrap_or(0)
+            .unwrap_or(0);
+        users + devices
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -324,6 +334,32 @@ fn directory(store: &IdentityStore) -> Vec<Value> {
         .collect()
 }
 
+/// The devices an `@` can name besides the caller's own: those with an app that has connected.
+/// The host's own CLI and bridge registrations show nobody anything.
+fn device_directory(store: &IdentityStore, caller: Option<&str>) -> Vec<Value> {
+    let mut devices = store.devices();
+    devices.retain(|d| {
+        Some(d.id.as_str()) != caller
+            && d.paired_via.as_deref() != Some("local")
+            && !d.device_name.trim().is_empty()
+            && (d.last_seen_at.is_some() || is_connected(&d.id))
+    });
+    devices.sort_by_key(|d| std::cmp::Reverse((is_connected(&d.id), d.last_seen_at)));
+    let now = now_ms();
+    devices
+        .iter()
+        .map(|d| {
+            let user = d.user_id.as_deref();
+            json!({
+                "deviceId": d.id, "name": d.device_name.trim(), "userId": user,
+                "userName": user.and_then(|u| store.user(u)).map(|u| u.display_name),
+                "active": is_connected(&d.id), "lastSeenAt": d.last_seen_at,
+                "quietNow": user.is_some_and(|u| store.prefs(u).quiet_at(now)),
+            })
+        })
+        .collect()
+}
+
 /// Writes a Discord tag request for the listener.
 fn queue_discord(home: &Path, discord_id: &str, mention: &Value, from_name: &str) {
     let dir = outbox_dir(home);
@@ -373,9 +409,8 @@ pub fn handle(ctx: &Ctx, store: &IdentityStore, message: &Value) -> Option<Value
     let field = |k: &str| message.get(k).and_then(Value::as_str);
     let now = now_ms();
     let result: Result<Value, String> = (|| match kind {
-        "users.directory.request" => {
-            Ok(json!({ "users": directory(store), "selfUserId": user_id }))
-        }
+        "users.directory.request" => Ok(json!({ "users": directory(store), "selfUserId": user_id,
+                "devices": device_directory(store, device_id.as_deref()) })),
         "mention.create.request" => {
             let mention_kind = field("kind").unwrap_or("mention");
             if !KINDS.contains(&mention_kind) {
@@ -384,24 +419,21 @@ pub fn handle(ctx: &Ctx, store: &IdentityStore, message: &Value) -> Option<Value
             if mention_kind == "assign" && level < Role::Developer {
                 return Err("Viewer devices can mention but not assign".into());
             }
-            let targets: Vec<String> = message
-                .get("userIds")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default();
-            if targets.is_empty() || targets.len() > 20 {
-                return Err("Name between 1 and 20 users".into());
+            let ids = |key: &str| -> Vec<String> {
+                let list = message.get(key).and_then(Value::as_array);
+                let ids = list.into_iter().flatten().filter_map(Value::as_str);
+                ids.map(str::to_string).collect()
+            };
+            let (targets, devices) = (ids("userIds"), ids("deviceIds"));
+            let count = targets.len() + devices.len();
+            if count == 0 || count > 20 {
+                return Err("Name between 1 and 20 users or devices".into());
             }
             let sender = user_id
                 .clone()
                 .or(device_id.clone())
                 .unwrap_or_else(|| "local".into());
-            if store.mentions_from_since(&sender, now - 60_000) + targets.len() as i64
-                > MENTIONS_PER_MINUTE
+            if store.mentions_from_since(&sender, now - 60_000) + count as i64 > MENTIONS_PER_MINUTE
             {
                 return Err("Too many mentions; wait a minute".into());
             }
@@ -459,6 +491,29 @@ pub fn handle(ctx: &Ctx, store: &IdentityStore, message: &Value) -> Option<Value
                             queue_discord(ctx.home, &discord, &m, &from_name);
                         }
                     }
+                }
+                created.push(m);
+            }
+            for target in devices {
+                let Some(device) = store.device(&target).filter(|d| d.revoked_at.is_none()) else {
+                    continue;
+                };
+                let prefs = device.user_id.as_deref().map(|u| store.prefs(u));
+                let prefs = prefs.unwrap_or_default();
+                let held = prefs.quiet_at(now) || !prefs.wants(mention_kind, "push");
+                let m = json!({
+                    "id": format!("mnt_{}", uuid::Uuid::new_v4().simple()),
+                    "userId": device.user_id, "deviceId": target,
+                    "fromUserId": user_id, "fromDeviceId": device_id,
+                    "sessionId": session_id, "kind": mention_kind, "excerpt": excerpt,
+                    "createdAt": now, "deliveredAt": (!held).then_some(now),
+                    "held": held, "ackedAt": null,
+                });
+                let mut named = store.device_mentions.lock().unwrap();
+                named.push((sender.clone(), now));
+                drop(named);
+                if !held {
+                    let _ = events().send(DeviceEvent::MentionDevice(target, m.clone()));
                 }
                 created.push(m);
             }
@@ -705,6 +760,46 @@ mod tests {
             .audit_list(10, None)
             .iter()
             .any(|e| e.action == "session.assign"));
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn devices_without_a_profile_can_be_named() {
+        let home = home(&[
+            ("crd_a", "owner"),
+            ("crd_phone", "owner"),
+            ("crd_never", "owner"),
+        ]);
+        let store = IdentityStore::open(&home).unwrap();
+        store.sync_file(&home).unwrap();
+        store.touch("crd_a");
+        store.touch("crd_phone");
+        let mut rx = events().subscribe();
+        let directory = json!({ "type": "users.directory.request" });
+        let p = run(&home, &store, "crd_a", directory);
+        // Not the caller's own, nor one that never connected.
+        let devices = p["devices"].as_array().unwrap();
+        assert_eq!(devices.len(), 1, "{p}");
+        assert_eq!(devices[0]["deviceId"], "crd_phone");
+
+        let create = json!({ "type": "mention.create.request",
+            "deviceIds": ["crd_phone", "crd_gone"], "sessionId": "agt_1", "excerpt": "look" });
+        let p = run(&home, &store, "crd_a", create.clone());
+        assert_eq!(p["mentions"].as_array().unwrap().len(), 1, "{p}");
+        assert_eq!(p["mentions"][0]["held"], false);
+        let sent = loop {
+            match rx.try_recv().unwrap() {
+                DeviceEvent::MentionDevice(to, m) if m["id"] == p["mentions"][0]["id"] => break to,
+                _ => {}
+            }
+        };
+        assert_eq!(sent, "crd_phone");
+        // They count towards the sender's limit.
+        let mut last = Value::Null;
+        for _ in 0..MENTIONS_PER_MINUTE {
+            last = run(&home, &store, "crd_a", create.clone());
+        }
+        assert_eq!(last["error"], "Too many mentions; wait a minute");
         std::fs::remove_dir_all(&home).ok();
     }
 

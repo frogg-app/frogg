@@ -248,7 +248,7 @@ fn ReplyActions(
         busy.set(true);
         let agent = acts.agent_id.get_value();
         spawn_local(async move {
-            if let Err(e) = super::composer::send(&agent, &prompt, &[]).await {
+            if let Err(e) = super::composer::send(&agent, &prompt, &[], &[]).await {
                 super::toast_err("Could not retry", e);
             }
             let _ = busy.try_set(false);
@@ -569,15 +569,16 @@ pub fn TimelineItem(
                     .unwrap_or_default();
                 return view! { <DiscordBubbles items=relayed fallback_name=name /> }.into_any();
             }
+            let note = entry.with_untracked(|e| e.item.get("toPeople") == Some(&Value::Bool(true)));
             let sent_at = entry.with_untracked(|e| e.timestamp.clone());
             // Another agent's message keeps its own left-hand bubble, never the sender layout.
             let peer = text.with_untracked(|t| origin::from_agent(t));
             match (ctx.filter(|_| !peer), uid) {
                 (Some(ctx), Some(uid)) => {
-                    view! { <SentUserMessage entry=entry text=text images=images files=files message_id=message_id ctx=ctx uid=uid queued=queued left=left legacy=legacy /> }
+                    view! { <SentUserMessage entry=entry text=text images=images files=files message_id=message_id ctx=ctx uid=uid queued=queued note=note left=left legacy=legacy /> }
                         .into_any()
                 }
-                _ => view! { <UserMessage text=text images=images files=files message_id=message_id queued=queued left=left legacy=legacy sent_at=sent_at /> }.into_any(),
+                _ => view! { <UserMessage text=text images=images files=files message_id=message_id queued=queued note=note left=left legacy=legacy sent_at=sent_at /> }.into_any(),
             }
         }
         "assistant_message" => {
@@ -745,6 +746,8 @@ fn SentUserMessage(
     ctx: SenderCtx,
     uid: u64,
     queued: Signal<bool>,
+    /// Written to a person: the agent read it with the prompt after it.
+    note: bool,
     left: Signal<bool>,
     legacy: Signal<bool>,
 ) -> impl IntoView {
@@ -775,11 +778,11 @@ fn SentUserMessage(
         match placed.get() {
         Some((side, s)) => view! {
             <SenderMessage sender=s side=side pos=pos timestamp=timestamp.get()>
-                <UserMessage text=text images=images files=files message_id=message_id.get_value() queued=queued left=left legacy=legacy />
+                <UserMessage text=text images=images files=files message_id=message_id.get_value() queued=queued note=note left=left legacy=legacy />
             </SenderMessage>
         }
         .into_any(),
-        None => view! { <UserMessage text=text images=images files=files message_id=message_id.get_value() queued=queued left=left legacy=legacy sent_at=timestamp.get() /> }
+        None => view! { <UserMessage text=text images=images files=files message_id=message_id.get_value() queued=queued note=note left=left legacy=legacy sent_at=timestamp.get() /> }
             .into_any(),
     }
     }
@@ -797,6 +800,8 @@ fn UserMessage(
     /// Steered into the running turn and not picked up yet (see `queued`).
     #[prop(into)]
     queued: Signal<bool>,
+    /// Written to a person: the agent read it with the prompt after it.
+    note: bool,
     /// Not sent from this device: the bubble sits on the left.
     left: Signal<bool>,
     /// On the left because nobody recorded the sender: a plain message, no bubble.
@@ -816,7 +821,7 @@ fn UserMessage(
         // The legacy "From the X agent (id): …" prefix reads as any other agent's message.
         Some(r) => view! { <PeerBubble msg=peer_of(r) sent_at=sent_at.clone() /> }.into_any(),
         None => view! {
-            <UserBubble text=text images=images files=files message_id=message_id.get_value() queued=queued left=left legacy=legacy />
+            <UserBubble text=text images=images files=files message_id=message_id.get_value() queued=queued note=note left=left legacy=legacy />
             {sent_at.clone().map(|t| view! {
                 <div class="tl-msg-meta tl-user-time" class:left=move || left.get()><MsgTime iso=Signal::stored(Some(t)) /></div>
             })}
@@ -838,6 +843,8 @@ fn UserBubble(
     files: Signal<Vec<String>>,
     message_id: Option<String>,
     queued: Signal<bool>,
+    /// Written to a person: the agent read it with the prompt after it.
+    note: bool,
     left: Signal<bool>,
     legacy: Signal<bool>,
 ) -> impl IntoView {
@@ -872,6 +879,11 @@ fn UserBubble(
     };
     view! {
         <div class="tl-user m-enter" class:wide=wide class:left=move || left.get() class:queued=move || queued.get() class:plain=move || legacy.get()>
+            {note.then(|| view! {
+                <span class="tl-user-queued t-mono" title="Written to a person. It did not start a turn; the agent reads it with the next message.">
+                    "Not a prompt"
+                </span>
+            })}
             {move || queued.get().then(|| view! {
                 <span class="tl-user-queued t-mono" title="Steered into the running turn; the agent reads it before its next tool call">
                     "Steering…"

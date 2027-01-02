@@ -80,8 +80,12 @@ pub fn queued_uids(rows: &[Row], running: bool) -> HashSet<u64> {
     let shape: Vec<(String, Option<String>)> = rows
         .iter()
         .map(|r| {
-            r.entry
-                .with_untracked(|e| (e.kind().to_owned(), e.turn_id.clone()))
+            r.entry.with_untracked(|e| {
+                // A message to a person is not steered: the agent gets it with the next prompt.
+                let to_people = e.item.get("toPeople") == Some(&serde_json::Value::Bool(true));
+                let turn = e.turn_id.clone().filter(|_| !to_people);
+                (e.kind().to_owned(), turn)
+            })
         })
         .collect();
     let shape: Vec<(&str, Option<&str>)> = shape

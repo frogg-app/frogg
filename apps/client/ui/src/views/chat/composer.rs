@@ -344,13 +344,19 @@ pub async fn read_files(files: Vec<web_sys::File>) -> Vec<PickedFile> {
 
 /// Sends a message with its attachments: images inline, uploaded files and fork context as
 /// `attachments[]`. Also the held-message send in `session_state`.
-pub(super) async fn send(agent_id: &str, text: &str, atts: &[Att]) -> Result<(), String> {
+pub(super) async fn send(
+    agent_id: &str,
+    text: &str,
+    atts: &[Att],
+    people: &[(super::people::Person, super::people::Pick)],
+) -> Result<(), String> {
     let client = crate::state::get().conn.client();
     send_on(
         &client.ok_or("Not connected to a host")?,
         agent_id,
         text,
         atts,
+        people,
     )
     .await
 }
@@ -361,6 +367,7 @@ pub async fn send_on(
     agent_id: &str,
     text: &str,
     atts: &[Att],
+    people: &[(super::people::Person, super::people::Pick)],
 ) -> Result<(), String> {
     let app = crate::state::get();
     // A send while a turn runs steers it unless the user chose Interrupt. Interrupting cancels the
@@ -411,6 +418,9 @@ pub async fn send_on(
         Some(note) => format!("{text}{note}"),
         None => text.to_owned(),
     };
+    // Written to a person or device: the agent reads it with the next prompt.
+    let to_people = super::people::holds(&client)
+        && !super::people::addressed(&text, &super::people::reachable(people)).is_empty();
     client
         .send_message(
             agent_id,
@@ -420,6 +430,7 @@ pub async fn send_on(
                 images: (!images.is_empty()).then_some(Value::Array(images)),
                 attachments: (!files.is_empty()).then_some(Value::Array(files)),
                 active_turn_behavior: Some(busy.into()),
+                to_people,
                 ..Default::default()
             },
         )
@@ -771,6 +782,12 @@ pub fn Composer(
         }
         text.with(|t| mentions::active_mention(t, caret.get()))
     });
+    let naming = Memo::new(move |_| mention.with(Option::is_some));
+    Effect::new(move |_| {
+        if naming.get() {
+            super::people::refresh();
+        }
+    });
     let mention_matches = Memo::new(move |_| {
         let Some((_, q)) = mention.get() else {
             return Vec::new();
@@ -901,8 +918,14 @@ pub fn Composer(
         }
         let agent = id.get_value();
         let named = picked.get_untracked();
+        let all = super::people::reachable(&named);
+        let named = super::people::with_addressed(&t, named, &all);
         // A move or clean cut is rewriting the conversation: hold the message until it lands.
-        if cut || session_state::busy(&agent) {
+        // Not one to a person: it starts no turn, and joined to what is typed next it would keep
+        // that from the agent, or a command from being one.
+        let note = session_state::has_feature("messageToPeople")
+            && !super::people::addressed(&t, &all).is_empty();
+        if !note && (cut || session_state::busy(&agent)) {
             session_state::queue_message(&agent, &t, list, named);
             picked.set(Vec::new());
             restore();
@@ -921,7 +944,7 @@ pub fn Composer(
             // The people named in it hear about it only once the message was accepted, from the
             // host it went to. A failed send keeps them for the next try.
             let client = crate::state::config::need();
-            let sent = send(&agent, &t, &list).await;
+            let sent = send(&agent, &t, &list, &named).await;
             if let (Ok(()), Ok(c)) = (&sent, client) {
                 super::people::notify(c, agent.clone(), t, named);
                 picked.try_set(Vec::new());
@@ -1096,18 +1119,18 @@ pub fn Composer(
     view! {
         <div class="composer" class:compact=compact>
             <Show when=move || mention.get().is_some()>
-                <div class="slash mention-list floating up m-pop-up" role="menu" aria-label="Mention a person or agent">
+                <div class="slash mention-list floating up m-pop-up" role="menu" aria-label="Mention a person, device or agent">
                     {move || {
                         let m = mention_matches.get();
                         let pm = person_matches.get();
                         if m.is_empty() && pm.is_empty() {
-                            return view! { <div class="slash-empty t-label">"No matching people or agents"</div> }.into_any();
+                            return view! { <div class="slash-empty t-label">"No matching people, devices or agents"</div> }.into_any();
                         }
                         let h = mention_hi.get().min(m.len() + pm.len() - 1);
                         let off = pm.len();
                         let mut out = Vec::new();
                         if !pm.is_empty() {
-                            out.push(view! { <div class="slash-head t-label">"People · ↵ mention · ⇥ assign"</div> }.into_any());
+                            out.push(view! { <div class="slash-head t-label">"People and devices · ↵ mention · ⇥ assign"</div> }.into_any());
                         }
                         for (i, p) in pm.into_iter().enumerate() {
                             let pp = p.clone();
@@ -1122,7 +1145,11 @@ pub fn Composer(
                                     }
                                 >
                                     <span class="mention-row">
-                                        <span class="mention-initials t-mono">{p.initials.clone()}</span>
+                                        {if p.device {
+                                            view! { <Icon ico=Ico::Monitor size=12.0 class="agent-chip-ico" /> }.into_any()
+                                        } else {
+                                            view! { <span class="mention-initials t-mono">{p.initials.clone()}</span> }.into_any()
+                                        }}
                                         <span class="mention-title">{p.name.clone()}</span>
                                     </span>
                                     <span class="slash-desc">{p.sub()}</span>
@@ -1236,6 +1263,18 @@ pub fn Composer(
                     .then(|| view! {
                         <div class="composer-note shell t-mono">
                             {format!("Shell command · runs in {cwd}; the output goes to the agent with your next message")}
+                        </div>
+                    })
+                }}
+                {move || {
+                    if !online.get() || !session_state::has_feature("messageToPeople") {
+                        return None;
+                    }
+                    let to = text.with(|t| super::people::addressed(t, &super::people::people()));
+                    let name = to.first()?.name.clone();
+                    Some(view! {
+                        <div class="composer-note shell t-mono">
+                            {format!("To {name} · the agent reads it with your next message")}
                         </div>
                     })
                 }}

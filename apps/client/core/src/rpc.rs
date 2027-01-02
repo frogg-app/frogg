@@ -122,6 +122,9 @@ pub struct SendMessageOptions {
     pub active_turn_behavior: Option<String>,
     pub images: Option<Value>,
     pub attachments: Option<Value>,
+    /// Written to a person, not the agent: shown, and held until the next prompt. Only for
+    /// daemons advertising `features.messageToPeople`.
+    pub to_people: bool,
 }
 
 /// Inputs for `fetch_agent_timeline`.
@@ -855,6 +858,7 @@ impl DaemonClient {
                     "activeTurnBehavior": options.active_turn_behavior,
                     "images": options.images,
                     "attachments": options.attachments,
+                    "toPeople": options.to_people.then_some(true),
                 }),
                 "send_agent_message_response",
                 None,

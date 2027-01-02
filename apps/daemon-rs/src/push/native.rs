@@ -187,7 +187,10 @@ impl PushService {
             loop {
                 match rx.recv().await {
                     Ok(DeviceEvent::Mention(user, mention)) => {
-                        service.push_mention(&user, &mention)
+                        service.push_mention(&mention, |d| d.user_id.as_deref() == Some(&user))
+                    }
+                    Ok(DeviceEvent::MentionDevice(device, mention)) => {
+                        service.push_mention(&mention, |d| d.id == device)
                     }
                     Ok(DeviceEvent::Revoked(id)) => service.forget_device(&id),
                     Ok(_) => {}
@@ -229,17 +232,21 @@ impl PushService {
         Some(identity)
     }
 
-    /// A mention or assignment, to the person's paired devices that have no app connected (those
+    /// A mention or assignment, to the named person's paired devices (or the one named) that have no app connected (those
     /// show it themselves). Tokens of other people, or of no known device, never get it: it quotes
     /// the message. The sender already held it back for quiet hours and the person's settings.
-    fn push_mention(self: &Arc<Self>, user_id: &str, mention: &Value) {
+    fn push_mention(
+        self: &Arc<Self>,
+        mention: &Value,
+        named: impl Fn(&crate::identity::model::DeviceRecord) -> bool,
+    ) {
         let Some(identity) = self.identity() else {
             return;
         };
         let away: Vec<String> = identity
             .devices()
             .into_iter()
-            .filter(|d| d.user_id.as_deref() == Some(user_id))
+            .filter(|d| named(d))
             .filter(|d| !crate::device_rpc::is_connected(&d.id))
             .map(|d| d.id)
             .collect();

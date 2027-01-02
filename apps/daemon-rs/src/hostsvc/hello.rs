@@ -245,6 +245,9 @@ fn features(n: &Native, role: Role, spoken: bool) -> Map<String, Value> {
     // COMPAT(userProfilesV5): added in v1.8.0-next.25: device.request_join, approve_join,
     // deny_join and separate, and unpricedTokens in usage.
     on("userProfilesV5", n.user_profiles);
+    // COMPAT(mentionDevices): added in v1.8.0-next.67: `devices` in users.directory and
+    // `deviceIds` in mention.create.
+    on("mentionDevices", n.user_profiles);
     // Served from the front's own stores with no worker (main.rs `workerless_rpc`,
     // `daemon_config_store.rs`): `daemon.get_status`, `daemon.get_pairing_offer` and relay
     // changes through `set_daemon_config`.
@@ -279,6 +282,9 @@ fn features(n: &Native, role: Role, spoken: bool) -> Map<String, Value> {
     on("agentCleanCut", n.agents);
     on("agentShellEscape", n.agents);
     on("agentMessageSender", n.agents);
+    // COMPAT(messageToPeople): added in v1.8.0-next.67: `toPeople` on send_agent_message_request
+    // (held_note.rs).
+    on("messageToPeople", n.agents);
     on("plugins", n.plugins);
     on("pluginPolicy", n.plugins);
     on("pluginLogs", n.plugins);

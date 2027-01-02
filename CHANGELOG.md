@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Tag people and devices with `@` (Frogg Next).** The list now has the host's paired devices too, so it
+  works without profiles. They get a notification that opens the session. A message that starts with
+  someone's name no longer starts a turn: the agent reads it as context with your next message.
 - **A damaged speech model no longer crashes the daemon (Frogg Next).** Pressing the microphone with a
   partly unpacked model ended the Linux daemon and every agent on it. Each model is now tried in a
   separate process first, so you get an error instead. A model file that is cut off no longer counts

@@ -4,7 +4,9 @@
 //! raw prompt: not who sent it, nor the text the user typed when attachments or a clean cut's
 //! summary went along. `$FROGG_HOME/session-sent/<agentId>.jsonl` has one line per prompt,
 //! `{"prompt": <sha256>, "item": {text, sender, images, files}}`, and [`SentLog::restore`] puts
-//! those back on the history's `user_message` items.
+//! those back on the history's `user_message` items. A message to a person ([`super::held_note`])
+//! is in no history: its line is `{"note": true, "at", "item"}`, and its row goes back ahead of
+//! the prompt sent after it.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -66,14 +68,28 @@ impl SentLog {
 
     /// Notes a prompt handed to the provider and the row that shows it.
     pub fn record(&self, id: &str, prompt: &str, item: &Value) {
-        let Some(path) = self.path(id).filter(|_| !prompt.trim().is_empty()) else {
+        if prompt.trim().is_empty() {
             return;
-        };
+        }
         let kept: Map<String, Value> = KEPT
             .iter()
             .filter_map(|k| Some((k.to_string(), item.get(*k)?.clone())))
             .collect();
-        let line = json!({ "prompt": digest(prompt.trim()), "item": kept });
+        self.append(
+            id,
+            &json!({ "prompt": digest(prompt.trim()), "item": kept }),
+        );
+    }
+
+    /// Keeps the row of a message to a person, sent `at`.
+    pub fn record_note(&self, id: &str, item: &Value, at: &str) {
+        self.append(id, &json!({ "note": true, "at": at, "item": item }));
+    }
+
+    fn append(&self, id: &str, line: &Value) {
+        let Some(path) = self.path(id) else {
+            return;
+        };
         let write = || -> std::io::Result<()> {
             std::fs::create_dir_all(&self.dir)?;
             let mut options = std::fs::File::options();
@@ -95,22 +111,50 @@ impl SentLog {
 
     /// Puts what was recorded back on the history's prompts. Newest first, each record once, so
     /// the same words sent twice keep their own senders.
-    pub fn restore(&self, id: &str, items: &mut [Value]) {
-        let mut sent = self.read(id);
+    pub fn restore(&self, id: &str, items: &mut Vec<Value>) {
+        // Each line with its place in the log.
+        let mut sent: Vec<(usize, Value)> = self.read(id).into_iter().enumerate().collect();
         if sent.is_empty() {
             return;
         }
-        for item in items.iter_mut().rev().filter(|i| is_prompt(i)) {
+        let notes: Vec<(usize, Value)> = sent
+            .iter()
+            .filter(|(_, l)| l["note"] == true)
+            .cloned()
+            .collect();
+        sent.retain(|(_, l)| l["note"] != true);
+        let last_prompt = sent.last().map(|(line, _)| *line);
+        // The log lines of the prompts found, and where each is in the history.
+        let mut found_at: Vec<(usize, usize)> = Vec::new();
+        for (index, item) in items.iter_mut().enumerate().rev() {
+            if !is_prompt(item) {
+                continue;
+            }
             let text = item.get("text").and_then(Value::as_str).unwrap_or("");
             let hash = digest(without_summary(text).trim());
-            let Some(at) = sent.iter().rposition(|s| s["prompt"] == hash.as_str()) else {
+            let Some(at) = sent.iter().rposition(|(_, s)| s["prompt"] == hash.as_str()) else {
                 continue;
             };
-            let mut found = sent.remove(at);
+            let (line, mut found) = sent.remove(at);
+            found_at.push((line, index));
             if let (Some(item), Some(kept)) = (item.as_object_mut(), found["item"].as_object_mut())
             {
                 item.append(kept);
             }
+        }
+        // Last first, so the places before it stay right and notes keep their order.
+        let end = items.len();
+        for (line, mut note) in notes.into_iter().rev() {
+            let next = found_at.iter().filter(|(l, _)| *l > line).min();
+            let place = match next {
+                Some((_, index)) => *index,
+                None if last_prompt.is_none_or(|last| last < line) => end,
+                // What followed it is gone from the conversation (a rewind), and so is it.
+                None => continue,
+            };
+            let mut item = note["item"].take();
+            item["_ts"] = note["at"].take();
+            items.insert(place, item);
         }
     }
 
@@ -211,6 +255,44 @@ mod tests {
         let mut items = vec![history("go", "u1")];
         log.restore("a", &mut items);
         assert!(items[0].get("sender").is_none());
+        std::fs::remove_dir_all(&log.dir).ok();
+    }
+
+    #[test]
+    fn messages_to_people_go_back_where_they_were() {
+        let log = log();
+        let note = |text: &str| log.record_note("a", &from("one", text), "2027-01-01T00:00:00Z");
+        log.record("a", "go", &from("one", "go"));
+        note("@Ada one");
+        note("@Ada two");
+        log.record("a", "next", &from("one", "next"));
+        note("@Ada rewound");
+        log.record("a", "gone", &from("one", "gone"));
+        note("@Ada waiting");
+        note("@Ada still");
+        let reply = json!({ "type": "assistant_message", "text": "ok" });
+        let mut items = vec![
+            history("go", "1"),
+            reply.clone(),
+            history("next", "2"),
+            reply,
+        ];
+        log.restore("a", &mut items);
+        let texts: Vec<_> = items.iter().map(|i| i["text"].as_str().unwrap()).collect();
+        assert_eq!(
+            texts,
+            [
+                "go",
+                "ok",
+                "@Ada one",
+                "@Ada two",
+                "next",
+                "ok",
+                "@Ada waiting",
+                "@Ada still"
+            ]
+        );
+        assert_eq!(items[2]["_ts"], "2027-01-01T00:00:00Z");
         std::fs::remove_dir_all(&log.dir).ok();
     }
 

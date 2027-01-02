@@ -1,7 +1,9 @@
 //! People an `@` can name (user-profiles phase 3): the host's `users.directory`, cached per
 //! host, matched by name in the composer. Picking a person writes `@Display Name`; once the
 //! message is sent, every picked person still named in it gets a `mention.create` (Enter
-//! mentions, Tab assigns). Mentions of me are announced by `native::alerts::mention`.
+//! mentions, Tab assigns). Devices are named the same way, with or without a profile. A message
+//! that starts with one is for them: the agent gets it with the next prompt ([`addressed`]).
+//! Mentions of me are announced by `native::alerts::mention`.
 
 use std::cell::Cell;
 
@@ -23,6 +25,10 @@ pub struct Person {
     pub level: String,
     pub active: bool,
     pub quiet: bool,
+    /// A device rather than a person; `id` is then its device id.
+    pub device: bool,
+    /// The device's owner, when it has a profile.
+    pub owner: Option<String>,
 }
 
 impl Person {
@@ -48,12 +54,33 @@ impl Person {
             level: s(v, "level"),
             active: v.get("active") == Some(&Value::Bool(true)),
             quiet: v.get("quietNow") == Some(&Value::Bool(true)),
+            device: false,
+            owner: None,
+        })
+    }
+
+    pub fn of_device(v: &Value) -> Option<Self> {
+        let (id, name) = (s(v, "deviceId"), s(v, "name"));
+        if id.is_empty() || name.trim().is_empty() {
+            return None;
+        }
+        Some(Self {
+            id,
+            name,
+            initials: String::new(),
+            verified: Vec::new(),
+            level: String::new(),
+            active: v.get("active") == Some(&Value::Bool(true)),
+            quiet: v.get("quietNow") == Some(&Value::Bool(true)),
+            device: true,
+            owner: Some(s(v, "userName")).filter(|n| !n.is_empty()),
         })
     }
 
     /// The menu's second line: "active · Discord ✓" or "quiet hours".
     pub fn sub(&self) -> String {
         let mut parts = Vec::new();
+        parts.extend(self.owner.clone());
         if self.quiet {
             parts.push("quiet hours".to_owned());
         } else if self.active {
@@ -153,20 +180,95 @@ pub fn match_people(all: &[Person], q: &str, limit: usize) -> Vec<Person> {
         .collect()
 }
 
+/// Who the picks still named (`@Name`) in a text are, for one kind of pick.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Named {
+    pub kind: Pick,
+    pub users: Vec<String>,
+    pub devices: Vec<String>,
+}
+
 /// The picks still named (`@Name`) in the text being sent, grouped by kind.
-pub fn still_named(text: &str, picked: &[(Person, Pick)]) -> Vec<(Pick, Vec<String>)> {
-    let mut out: Vec<(Pick, Vec<String>)> = Vec::new();
+pub fn still_named(text: &str, picked: &[(Person, Pick)]) -> Vec<Named> {
+    let text = text.to_lowercase();
+    let mut out: Vec<Named> = Vec::new();
     for (p, kind) in picked {
-        if !text.contains(&format!("@{}", p.name)) {
+        if !text.contains(&format!("@{}", p.name.to_lowercase())) {
             continue;
         }
-        match out.iter_mut().find(|(k, _)| k == kind) {
-            Some((_, ids)) if !ids.contains(&p.id) => ids.push(p.id.clone()),
-            Some(_) => {}
-            None => out.push((*kind, vec![p.id.clone()])),
+        let at = out.iter().position(|n| n.kind == *kind).unwrap_or_else(|| {
+            out.push(Named {
+                kind: *kind,
+                users: Vec::new(),
+                devices: Vec::new(),
+            });
+            out.len() - 1
+        });
+        let ids = match p.device {
+            true => &mut out[at].devices,
+            false => &mut out[at].users,
+        };
+        if !ids.contains(&p.id) {
+            ids.push(p.id.clone());
         }
     }
     out
+}
+
+/// Who a message is written to: everyone with the name it starts with (`@Steve PC look`), in
+/// any case. The longest name wins, so `@Steve PC` is not Steve. Empty for any other text.
+pub fn addressed(text: &str, all: &[Person]) -> Vec<Person> {
+    let Some(rest) = text.trim_start().strip_prefix('@') else {
+        return Vec::new();
+    };
+    let rest = rest.to_lowercase();
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    let starts = |p: &&Person| {
+        rest.strip_prefix(&p.name.to_lowercase()).is_some_and(|r| {
+            let mut next = r.chars();
+            let first = next.next();
+            // "@Ada." ends a sentence; "@ada.rs", "@ada-x" and "@ada/x" are something else.
+            let joined = matches!(first, Some('.' | '-' | '/' | '\\')) && word(next.next());
+            !word(first) && !joined
+        })
+    };
+    let named: Vec<&Person> = all.iter().filter(starts).collect();
+    let longest = named.iter().map(|p| p.name.len()).max();
+    named
+        .into_iter()
+        .filter(|p| Some(p.name.len()) == longest)
+        .cloned()
+        .collect()
+}
+
+/// Whether the host holds messages to people back from the agent.
+pub fn holds(c: &DaemonClient) -> bool {
+    c.has_feature("messageToPeople")
+}
+
+/// Everyone a message can be addressed to now: the directory, and who was picked for it.
+pub fn reachable(picked: &[(Person, Pick)]) -> Vec<Person> {
+    let mut all = untrack(people);
+    for (p, _) in picked {
+        if !all.iter().any(|a| a.id == p.id) {
+            all.push(p.clone());
+        }
+    }
+    all
+}
+
+/// The picks, with whoever the text starts by naming when the name was typed out instead. A
+/// pick of that name settles which of several it is.
+pub fn with_addressed(
+    text: &str,
+    mut picked: Vec<(Person, Pick)>,
+    all: &[Person],
+) -> Vec<(Person, Pick)> {
+    let to = addressed(text, all);
+    if !to.iter().any(|t| picked.iter().any(|(p, _)| p.id == t.id)) {
+        picked.extend(to.into_iter().map(|p| (p, Pick::Mention)));
+    }
+    picked
 }
 
 fn fetch(c: DaemonClient) {
@@ -182,14 +284,20 @@ fn fetch(c: DaemonClient) {
                     .and_then(Value::as_str)
                     .map(str::to_owned),
             );
-            st.people.set(
-                v.get("users")
-                    .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(Person::of).collect())
-                    .unwrap_or_default(),
-            );
+            let list = |k: &str| v.get(k).and_then(Value::as_array).into_iter().flatten();
+            let users = list("users").filter_map(Person::of);
+            let devices = list("devices").filter_map(Person::of_device);
+            st.people.set(users.chain(devices).collect());
         }
     });
+}
+
+/// Reads the directory again, as an `@` is typed: a device paired since is not announced, nor is
+/// one that connects or leaves.
+pub fn refresh() {
+    if let Some(c) = crate::state::get().conn.client() {
+        fetch(c);
+    }
 }
 
 /// Sends `mention.create` for each group, on the host the message went to. Call it once the
@@ -201,11 +309,12 @@ pub fn notify(c: DaemonClient, agent_id: String, text: String, picked: Vec<(Pers
     }
     let excerpt: String = text.chars().take(280).collect();
     spawn_local(async move {
-        for (kind, ids) in groups {
+        for g in groups {
             let r = ns(
                 &c,
                 "mention.create.request",
-                json!({ "kind": kind.wire(), "userIds": ids, "sessionId": agent_id, "excerpt": excerpt }),
+                json!({ "kind": g.kind.wire(), "userIds": g.users, "deviceIds": g.devices,
+                    "sessionId": agent_id, "excerpt": excerpt }),
             )
             .await;
             if let Err(e) = r {
@@ -307,9 +416,50 @@ mod tests {
             (p("2", "Ada"), Pick::Mention),
         ];
         let g = still_named("thanks @Ada", &picked);
-        assert_eq!(g, vec![(Pick::Mention, vec!["2".to_owned()])]);
+        assert_eq!(g.len(), 1);
+        assert_eq!(
+            (g[0].kind, &g[0].users),
+            (Pick::Mention, &vec!["2".to_owned()])
+        );
         let g = still_named("@Grace Hopper retest; cc @Ada", &picked);
         assert_eq!(g.len(), 2);
-        assert_eq!(g[0], (Pick::Assign, vec!["1".to_owned()]));
+        assert_eq!(
+            (g[0].kind, &g[0].users),
+            (Pick::Assign, &vec!["1".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_message_is_for_whoever_it_starts_with() {
+        let d = |id: &str, name: &str| {
+            Person::of_device(&json!({ "deviceId": id, "name": name })).unwrap()
+        };
+        let all = vec![
+            p("1", "Steve"),
+            d("2", "Steve PC"),
+            d("3", "Pixel"),
+            d("4", "Pixel"),
+        ];
+        let ids =
+            |t: &str| -> Vec<String> { addressed(t, &all).into_iter().map(|p| p.id).collect() };
+        assert_eq!(ids("@Steve PC look at this"), ["2"]);
+        assert_eq!(ids(" @steve, look"), ["1"]);
+        assert_eq!(ids("@Steve."), ["1"]);
+        assert_eq!(ids("@pixel"), ["3", "4"]);
+        for other in [
+            "ask @Steve",
+            "@Steven hi",
+            "@steve/src/x.rs",
+            "@steve.rs",
+            "/x @Steve",
+            "@",
+        ] {
+            assert!(ids(other).is_empty(), "{other}");
+        }
+        // The one picked, not its namesake; typed out, both.
+        let named = with_addressed("@Pixel hi", vec![(all[3].clone(), Pick::Mention)], &all);
+        assert_eq!(still_named("@Pixel hi", &named)[0].devices, ["4"]);
+        let named = with_addressed("@pixel hi", Vec::new(), &all);
+        assert_eq!(still_named("@pixel hi", &named)[0].devices, ["3", "4"]);
     }
 }
