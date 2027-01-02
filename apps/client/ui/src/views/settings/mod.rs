@@ -704,6 +704,39 @@ pub fn SettingsTabs() -> impl IntoView {
     }
 }
 
+/// The nav's bottom bar: this build's version and, when there is an app update to download or
+/// install, a line saying so. The bar then opens Updates.
+#[component]
+fn NavFoot() -> impl IntoView {
+    let app = crate::state::get();
+    let state = crate::native::updates();
+    let update = Memo::new(move |_| state.with(|s| s.as_ref().and_then(pages::app::update_footer)));
+    let version = format!(
+        "Frogg Next {} · {}",
+        env!("CARGO_PKG_VERSION"),
+        pages::app::platform_name()
+    );
+    move || {
+        let version = version.clone();
+        match update.get() {
+            None => view! { <div class="set-nav-foot t-mono">{version}</div> }.into_any(),
+            Some(text) => view! {
+                <button
+                    class="set-nav-foot has-update t-mono"
+                    on:click=move |_| app.ui.open_settings(Some("updates".to_owned()))
+                >
+                    <span class="set-nav-foot-text">
+                        <span class="set-nav-foot-v">{version}</span>
+                        <span class="set-nav-foot-up">{text}</span>
+                    </span>
+                    <Icon ico=Ico::ChevronRight size=15.0 class="cyan2" />
+                </button>
+            }
+            .into_any(),
+        }
+    }
+}
+
 #[component]
 pub fn SettingsNav() -> impl IntoView {
     let app = crate::state::get();
@@ -758,9 +791,7 @@ pub fn SettingsNav() -> impl IntoView {
                 <div class="set-nav-group t-label">{head}</div>
                 {list}
             </div>
-            <div class="set-nav-foot t-mono">
-                {format!("Frogg Next {} · {}", env!("CARGO_PKG_VERSION"), pages::app::platform_name())}
-            </div>
+            <NavFoot />
         </div>
     }
 }

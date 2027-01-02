@@ -292,6 +292,17 @@
   padding: 8px;
   border-bottom: var(--bw) solid var(--line);
 }
+button.toast-log-row.opens {
+  display: block;
+  width: calc(100% - 16px);
+  border-width: 0 0 var(--bw);
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+button.toast-log-row.opens:hover {
+  background: color-mix(in srgb, var(--cyan) 8%, transparent);
+}
 .toast-log-line {
   display: flex;
   align-items: center;

@@ -51,6 +51,33 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.set-nav-foot.has-update {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border-width: var(--bw) 0 0;
+  background: color-mix(in srgb, var(--cyan) 8%, transparent);
+  text-align: left;
+  cursor: pointer;
+}
+.set-nav-foot.has-update:hover {
+  background: color-mix(in srgb, var(--cyan) 14%, transparent);
+}
+.set-nav-foot-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.set-nav-foot-text > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.set-nav-foot-up {
+  color: var(--cyan2);
+}
 .set-nav-title {
   font-size: calc(15px * var(--text-scale));
 }

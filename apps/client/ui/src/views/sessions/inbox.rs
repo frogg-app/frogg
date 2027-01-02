@@ -415,15 +415,29 @@ fn ToastLog() -> impl IntoView {
                             .to_iso_string()
                             .as_string()
                             .unwrap_or_default();
-                        view! {
-                            <div class="toast-log-row">
+                        let opens = r.opens();
+                        let body = view! {
                                 <div class="toast-log-line">
                                     {mark}
                                     <span class="toast-log-title">{r.title.clone()}</span>
                                     <span class="t-mono toast-log-when">{ago(&when)}</span>
                                 </div>
                                 {r.detail.clone().map(|d| view! { <span class="t-mono toast-log-detail">{d}</span> })}
-                            </div>
+                        };
+                        match opens {
+                            Some(page) => view! {
+                                <button
+                                    class="toast-log-row opens"
+                                    on:click=move |_| {
+                                        let ui = crate::state::get().ui;
+                                        ui.set_tool(crate::state::Tool::Settings);
+                                        ui.open_settings(Some(page.clone()));
+                                    }
+                                >
+                                    {body}
+                                </button>
+                            }.into_any(),
+                            None => view! { <div class="toast-log-row">{body}</div> }.into_any(),
                         }
                     }
                 />

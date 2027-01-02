@@ -67,6 +67,8 @@ pub struct Toast {
     /// The action leaves the toast up (Retry may need pressing again).
     pub keep_on_action: bool,
     pub leaving: bool,
+    /// The settings page its Inbox record opens.
+    pub page: Option<&'static str>,
     /// Ms on screen; 0 when sticky.
     pub life: u32,
 }
@@ -83,12 +85,19 @@ impl Toast {
             sticky: false,
             keep_on_action: false,
             leaving: false,
+            page: None,
             life: 0,
         }
     }
 
     pub fn keep_on_action(mut self) -> Self {
         self.keep_on_action = true;
+        self
+    }
+
+    /// The settings page its Inbox record opens when tapped.
+    pub fn page(mut self, id: &'static str) -> Self {
+        self.page = Some(id);
         self
     }
 
@@ -159,6 +168,27 @@ pub struct ToastRecord {
     pub kind: ToastKind,
     /// Epoch ms it was raised.
     pub at: f64,
+    /// The settings page it opens when tapped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
+}
+
+impl ToastRecord {
+    /// The settings page tapping this record opens, if any.
+    pub fn opens(&self) -> Option<String> {
+        // Update toasts logged before records kept a page are known by their copy.
+        let old_update = || {
+            self.kind == ToastKind::Info
+                && self.title.starts_with("Frogg ")
+                && self
+                    .detail
+                    .as_deref()
+                    .is_some_and(|d| d.starts_with("You're on "))
+        };
+        self.page
+            .clone()
+            .or_else(|| old_update().then(|| "updates".to_owned()))
+    }
 }
 
 const HISTORY_KEY: &str = "frogg.next.toasts";
@@ -204,6 +234,7 @@ impl Toasts {
             detail: t.detail.clone(),
             kind: t.kind,
             at,
+            page: t.page.map(str::to_owned),
         };
         self.history.update(|h| {
             let mut next = vec![rec];
@@ -816,6 +847,7 @@ pub fn update_toasts(app: crate::state::AppState) {
         let id = app.toasts.push(
             Toast::new(ToastKind::Info, title)
                 .detail(detail)
+                .page("updates")
                 .sticky()
                 .secondary("What's new", move || {
                     // Reading the notes isn't dismissing: don't silence the version.
@@ -864,7 +896,20 @@ mod tests {
             detail: None,
             kind: ToastKind::Ok,
             at,
+            page: None,
         }
+    }
+
+    #[test]
+    fn update_records_open_updates() {
+        let mut r = rec(1.0);
+        assert_eq!(r.opens(), None);
+        r.page = Some("updates".into());
+        assert_eq!(r.opens().as_deref(), Some("updates"));
+        // Logged by a build that kept no page.
+        let old = r#"{"id":"1","title":"Frogg 1.8.0-next.65 is available","detail":"You're on 1.8.0-next.57.","kind":"info","at":1.0}"#;
+        let old: ToastRecord = serde_json::from_str(old).unwrap();
+        assert_eq!(old.opens().as_deref(), Some("updates"));
     }
 
     #[test]

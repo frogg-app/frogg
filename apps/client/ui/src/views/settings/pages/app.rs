@@ -511,6 +511,18 @@ fn update_status(s: &native::UpdateState) -> String {
     }
 }
 
+/// The settings bottom bar's update line, or None when there is nothing to download or install.
+pub fn update_footer(s: &native::UpdateState) -> Option<String> {
+    let v = s.latest_version.as_deref().unwrap_or("Update");
+    match (s.status.as_str(), s.mode.as_str()) {
+        ("available", "download" | "apk") => Some(format!("{v} available to download")),
+        ("available" | "downloading", _) => Some(format!("{v} downloading…")),
+        ("ready", "apk") => Some(format!("{v} ready to install")),
+        ("ready", _) => Some(format!("{v} ready, restart to update")),
+        _ => None,
+    }
+}
+
 type UpdateCall = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>>>>;
 
 #[component]
@@ -626,4 +638,35 @@ pub fn ClientUpdates() -> impl IntoView {
 
 pub fn platform_name() -> String {
     format!("{:?}", native::platform()).to_lowercase()
+}
+
+#[cfg(test)]
+mod update_footer_tests {
+    use super::{native::UpdateState, update_footer};
+
+    fn line(status: &str, mode: &str) -> Option<String> {
+        update_footer(&UpdateState {
+            status: status.into(),
+            mode: mode.into(),
+            latest_version: Some("1.2.3".into()),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn says_what_can_be_done() {
+        assert_eq!(
+            line("available", "apk").unwrap(),
+            "1.2.3 available to download"
+        );
+        assert_eq!(line("downloading", "apk").unwrap(), "1.2.3 downloading…");
+        assert_eq!(line("ready", "apk").unwrap(), "1.2.3 ready to install");
+        assert_eq!(
+            line("ready", "auto").unwrap(),
+            "1.2.3 ready, restart to update"
+        );
+        for quiet in ["", "idle", "checking", "up-to-date", "error", "disabled"] {
+            assert_eq!(line(quiet, "apk"), None);
+        }
+    }
 }
