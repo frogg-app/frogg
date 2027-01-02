@@ -20,8 +20,6 @@ frogg-worker --builds on|off    take build jobs
 frogg-worker --ci on|off        take CI jobs
 frogg-worker --sandbox on|off   run jobs in the sandbox. Off is for a Frogg host you trust fully:
                                 jobs can then read and change all you can (Linux only)
-frogg-worker --remote-sandbox on|off
-                                let people in Frogg turn the sandbox off
 frogg-worker --updates on|off   update by itself
 frogg-worker --set <name> <n>   change a limit, such as idleCpuPercent
 frogg-worker --settings         all limits
@@ -79,11 +77,6 @@ pub fn command() -> Option<io::Result<()>> {
         #[cfg(target_os = "linux")]
         ["--sandbox", to @ ("on" | "off")] => change(&|c| {
             c.no_sandbox = to == "off";
-            true
-        }),
-        #[cfg(target_os = "linux")]
-        ["--remote-sandbox", to @ ("on" | "off")] => change(&|c| {
-            c.remote_sandbox = to == "on";
             true
         }),
         ["--updates", to @ ("on" | "off")] => change(&|c| {

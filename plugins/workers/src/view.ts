@@ -40,7 +40,7 @@ export interface Computer {
   pcName?: string;
   settings?: Settings;
   /** What its owner allows now. `slots`, `builds` and `ci` are what is left after the settings. */
-  /** Whether it can run without a sandbox, and whether its owner lets Frogg turn it off. */
+  /** Whether it can run without a sandbox, and takes an off from here. Before 0.8.14 its owner had to allow that. */
   sandbox?: { known: boolean; mayTurnOff: boolean };
   /** Its own settings, as it last said them. Missing from older hubs. */
   own?: Own;
@@ -274,9 +274,8 @@ function sandboxNote(c: Computer): string {
   if (c.sandbox?.known)
     return c.sandbox.mayTurnOff
       ? "on"
-      : "on. To turn it off from here, first turn on **Let Frogg turn the sandbox off** in Frogg Worker on that PC";
-  const since = c.os === "windows" ? "0.8.10" : "0.8.11";
-  return `on. Turning it off from here needs a Frogg Worker newer than ${since}`;
+      : "on. To turn it off from here, update this worker to 0.8.14";
+  return "on. Turning it off from here needs Frogg Worker 0.8.14";
 }
 
 /** Turns the sandbox on or off, where that can be done from here. */

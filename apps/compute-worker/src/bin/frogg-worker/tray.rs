@@ -260,11 +260,6 @@ pub fn run(app: Arc<App>) -> io::Result<()> {
                         fatal(&format!("Couldn't save that: {e}"));
                     }
                 }
-                "bareRemote" => {
-                    if let Err(e) = app.toggle_remote_sandbox() {
-                        fatal(&format!("Couldn't save that: {e}"));
-                    }
-                }
                 "builds" => {
                     if let Err(e) = app.toggle_builds() {
                         fatal(&format!("Couldn't save that: {e}"));

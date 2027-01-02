@@ -410,33 +410,14 @@ impl App {
         Ok(())
     }
 
-    /// Turns on or off whether Frogg may turn the sandbox off, from the status window.
-    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
-    pub fn toggle_remote_sandbox(&self) -> io::Result<()> {
-        let mut config = self.config.lock().unwrap();
-        config.remote_sandbox = !config.remote_sandbox;
-        config::save(&config)?;
-        say!(
-            "Frogg may {} turn the sandbox off",
-            if config.remote_sandbox {
-                "now"
-            } else {
-                "no longer"
-            }
-        );
-        Ok(())
-    }
-
     /// A person in Frogg turned the sandbox on or off. `watch_pc` does the rest, as for the owner.
     fn ask_sandbox(&self, on: bool) {
         let mut config = self.config.lock().unwrap();
         let mut new = config.clone();
-        let done = match new.ask_sandbox(on) {
-            Ok(false) => return,
-            Ok(true) => config::save(&new).map_err(|e| e.to_string()),
-            Err(why) => Err(why.into()),
-        };
-        match done {
+        if !new.ask_sandbox(on) {
+            return;
+        }
+        match config::save(&new) {
             Ok(()) => {
                 *config = new;
                 say!("Frogg turned the sandbox {}", if on { "on" } else { "OFF" });
@@ -668,8 +649,8 @@ impl App {
             self.reply(&Frame::new(Kind::Ci, 0, [on.into()]));
         }
         if self.hub_sandbox.load(Ordering::Relaxed) {
-            let may = self.config.lock().unwrap().remote_sandbox;
-            self.reply(&Frame::new(Kind::Sandbox, 0, [may.into()]));
+            // Older workers asked their owner first, and hubs still wait to hear this.
+            self.reply(&Frame::new(Kind::Sandbox, 0, [1]));
         }
         if self.hub_settings.load(Ordering::Relaxed) {
             let config = self.config.lock().unwrap();
@@ -899,12 +880,7 @@ impl App {
                 std::mem::replace(&mut *self.verdict.lock().unwrap(), verdict.clone()) != verdict;
             self.halt
                 .store(matches!(verdict, Verdict::Pause(_)), Ordering::Relaxed);
-            let accepts = (
-                config.accept_builds,
-                config.accept_ci,
-                config.remote_sandbox,
-                config.remote(),
-            );
+            let accepts = (config.accept_builds, config.accept_ci, config.remote());
             if changed || told.as_ref() != Some(&accepts) || tick % 10 == 0 {
                 self.tell_state();
             }

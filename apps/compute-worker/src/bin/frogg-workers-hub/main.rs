@@ -682,8 +682,8 @@ impl Hub {
         writer.send(&Frame::new(Kind::Update, 0, []))
     }
 
-    /// Has a worker turn its sandbox on or off. It checks for itself whether its owner allows that, and
-    /// connects again once it is done.
+    /// Has a worker turn its sandbox on or off. It connects again once it is done. Before 0.8.14 its
+    /// owner had to allow an off first.
     fn ask_sandbox(&self, code: &str, on: bool) -> io::Result<()> {
         let approved = self.store.approved().contains_key(code);
         let all = self.peers.lock().unwrap();
@@ -694,7 +694,7 @@ impl Hub {
         let why = if !p.knows_sandbox {
             "That worker can't change its sandbox from here."
         } else if !on && !p.may_go_bare {
-            "Its owner has to allow this first, in Frogg Worker on that PC."
+            "Update Frogg Worker on that computer to turn its sandbox off from here."
         } else {
             let writer = p.writer.clone();
             drop(all);

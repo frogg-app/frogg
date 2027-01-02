@@ -119,15 +119,13 @@ user returns.
 - **Browser control counts as code execution.** It can open local files and write downloads, so
   browsers only ever run inside the sandbox.
 - **No sandbox, by the owner's choice (0.8.3).** **Run jobs without the sandbox** in the worker's settings
-  (`noSandbox` in `settings.json`) runs the same helper on the PC itself, as its owner. Only the PC can turn
-  it on, unless its owner also turns on **Let Frogg turn the sandbox off** (`remoteSandbox`, off by default). Then a
-  person can do it in Frogg, from the worker's dialog. The worker checks that itself. Turning the sandbox on again
-  from Frogg needs no permission. It is off by default, the worker's status says "no sandbox", and Frogg shows it
+  (`noSandbox` in `settings.json`) runs the same helper on the PC itself, as its owner. A person
+  can do the same in Frogg, from the worker's dialog; agents can't. Pairing is all it takes since 0.8.14: before, the
+  PC's owner had to allow it with a switch of its own. Anyone who uses the host can thus run jobs as the PC's owner. It is off by default, the worker's status says "no sandbox", and Frogg shows it
   on the computer's row. See [Without the sandbox](#without-the-sandbox).
 - **Limits and job types (after 0.8.11).** People in Frogg can change a worker's limits, and whether it takes builds
   and CI jobs, from the worker's dialog. Pairing is all it takes. The worker keeps each value within its range and logs
-  each change. The sandbox switches and updates only change on the PC, but for what **Let Frogg turn the sandbox off**
-  allows.
+  each change. Whether it updates itself only changes on the PC.
 - **Log:** the PC keeps a local record of every job, and the tray has **Pause** and **Disconnect**.
 - **Updates:** signed, and never pushed by the daemon: the worker gets them itself, see [Releases](#releases).
 - **CI:** no pull request jobs. One-job runner registrations. CI caches and sandboxes are separate
@@ -154,8 +152,7 @@ Then:
 - Changing the setting ends running jobs and reconnects, so that Frogg hears which way it is.
 
 On Linux (after 0.8.11) jobs keep the systemd scope of the sandbox, without Bubblewrap: the limits for CPU, memory and
-processes hold, and all a job started ends with it. `frogg-worker --sandbox off` does it on a PC without a screen, and
-`--remote-sandbox on` lets Frogg do it.
+processes hold, and all a job started ends with it. `frogg-worker --sandbox off` does it on a PC without a screen.
 
 Code: `host` in `src/bin/frogg-worker/sandbox.rs`, and `guest` in `linux.rs`. Tested on Linux through the development build, which runs
 the same way. On a real PC a CI job started and ran, but none has finished yet.

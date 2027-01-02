@@ -66,7 +66,7 @@ test("an approved worker opens with its details and what this host gives it", ()
   assert.equal(panelItems([pc({ state: "waiting", settings })])[0].dialog, undefined);
 });
 
-test("the sandbox can be turned off only where the PC's owner allows it, and always on", () => {
+test("the sandbox can be turned off and on, except for off on workers too old for it", () => {
   const settings = { name: "", paused: false, browsers: true, builds: true, ci: true };
   const methods = (over: Partial<Computer>) =>
     panelItems([pc({ settings, ...over })])[0].dialog!.actions.map((a) => a.method);

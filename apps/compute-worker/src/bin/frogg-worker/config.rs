@@ -1,5 +1,4 @@
-//! Owner settings. They live on this PC. People in Frogg can change the limits and job types too, and the
-//! sandbox where the owner allows that.
+//! Owner settings. They live on this PC. People in Frogg can change the limits, job types and sandbox too.
 use compute_worker::frame::REMOTE_SETTINGS;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -35,8 +34,6 @@ pub struct Config {
     /// Run every job on this PC itself instead of in the sandbox. Much faster, and nothing then
     /// keeps a job from what its owner can read and change. Off unless the owner turns it on.
     pub no_sandbox: bool,
-    /// Lets Frogg turn the sandbox off from the host. Turning it on again needs no permission.
-    pub remote_sandbox: bool,
     /// Get newer Frogg Workers from Frogg's releases and start them, without being asked.
     pub auto_update: bool,
 }
@@ -60,7 +57,6 @@ impl Default for Config {
             accept_ci: false,
             pack_cache_mb: 6000,
             no_sandbox: false,
-            remote_sandbox: false,
             auto_update: true,
         }
     }
@@ -93,14 +89,11 @@ impl Config {
         true
     }
 
-    /// What Frogg asked for. Says whether that changed anything, or why it may not.
-    pub fn ask_sandbox(&mut self, on: bool) -> Result<bool, &'static str> {
-        if !on && !self.remote_sandbox {
-            return Err("this PC's owner doesn't let Frogg turn the sandbox off");
-        }
+    /// What Frogg asked for. Says whether that changed anything.
+    pub fn ask_sandbox(&mut self, on: bool) -> bool {
         let changed = self.no_sandbox == on;
         self.no_sandbox = !on;
-        Ok(changed)
+        changed
     }
 
     /// What Frogg sees and can change.
@@ -217,14 +210,7 @@ mod tests {
         assert!(c.set("inUseCpuPercent", 500) && c.in_use_cpu_percent == 100);
         assert!(c.set("runOnBattery", 1) && c.run_on_battery);
         assert_eq!(before["noSandbox"], false);
-        for key in [
-            "link",
-            "acceptBuilds",
-            "acceptCi",
-            "noSandbox",
-            "remoteSandbox",
-            "nope",
-        ] {
+        for key in ["link", "acceptBuilds", "acceptCi", "noSandbox", "nope"] {
             assert!(!c.set(key, 1));
         }
         assert_eq!(c.link, "secret");
@@ -245,14 +231,15 @@ mod tests {
     }
 
     #[test]
-    fn frogg_turns_the_sandbox_off_only_with_permission() {
+    fn frogg_turns_the_sandbox_off_and_on() {
         let mut c = Config::default();
-        assert!(c.ask_sandbox(false).is_err() && !c.no_sandbox);
-        c.remote_sandbox = true;
-        assert!(c.ask_sandbox(false) == Ok(true) && c.no_sandbox);
-        assert_eq!(c.ask_sandbox(false), Ok(false));
-        c.remote_sandbox = false;
-        assert!(c.ask_sandbox(true) == Ok(true) && !c.no_sandbox);
+        assert!(!c.no_sandbox && !c.ask_sandbox(true));
+        assert!(c.ask_sandbox(false) && c.no_sandbox);
+        assert!(!c.ask_sandbox(false));
+        assert!(c.ask_sandbox(true) && !c.no_sandbox);
+        // Settings of workers that still asked their owner first.
+        let old = r#"{"remoteSandbox":false,"noSandbox":true}"#;
+        assert!(serde_json::from_str::<Config>(old).unwrap().no_sandbox);
     }
 
     #[test]
@@ -263,7 +250,7 @@ mod tests {
         assert_eq!(said.len(), 3, "{said:?}");
         assert!(c.accept_ci && c.idle_cpu_percent == 95 && c.idle_browsers == 16);
         assert!(c.ask_settings(ask).unwrap().is_empty());
-        for key in ["noSandbox", "remoteSandbox", "autoUpdate", "link"] {
+        for key in ["noSandbox", "autoUpdate", "link"] {
             let bad = format!(r#"{{"idleCpuPercent":20,"{key}":1}}"#);
             assert!(c.ask_settings(bad.as_bytes()).is_err(), "{key}");
             assert!(!c.remote().contains_key(key));

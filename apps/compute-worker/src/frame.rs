@@ -48,7 +48,7 @@ pub enum Kind {
     /// in `Hello`.
     Update = 19,
     /// Hub asks the worker to turn its sandbox on (1) or off (0). The worker tells the hub in the same
-    /// way whether its owner lets Frogg turn it off. Only between those that both know `SANDBOX`.
+    /// way whether it takes an off (0.8.14 and newer always do). Only between those that both know `SANDBOX`.
     Sandbox = 20,
     /// Worker says what its `REMOTE_SETTINGS` are: `{ name: number }`. Hub asks for changes in the same
     /// way; the worker keeps them within its limits. Only between those that both know `SETTINGS`.
