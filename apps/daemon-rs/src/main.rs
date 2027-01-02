@@ -185,6 +185,7 @@ impl AppState {
 fn main() -> anyhow::Result<()> {
     #[cfg(target_os = "linux")]
     launch::run_if_asked(std::env::args_os());
+    voice::model_check::run_if_asked(std::env::args_os());
     memory_trim::cap_arenas();
     startup_env::prepare();
     if parent::wanted() {

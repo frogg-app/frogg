@@ -2,6 +2,7 @@
 // makes onnxruntime throw through the C functions). A C++ exception reaching Rust
 // aborts the daemon, so every call that can throw goes through one of these. The C API
 // functions are passed in as pointers; the library itself is loaded at runtime.
+// This does not work in Linux release builds, so `model_check.rs` tries each model first.
 #include <cstddef>
 #include <cstring>
 #include <exception>

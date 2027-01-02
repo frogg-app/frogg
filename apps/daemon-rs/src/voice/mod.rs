@@ -9,6 +9,7 @@ pub mod config;
 pub mod conn;
 pub mod dictation;
 pub mod mode;
+pub mod model_check;
 pub mod models;
 pub mod native_speech;
 pub mod openai;

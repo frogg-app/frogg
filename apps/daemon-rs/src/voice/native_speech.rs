@@ -7,12 +7,15 @@
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
+use super::model_check::{self, Model};
 use super::resample::{parse_pcm_rate_from_format, pcm16le_peak_abs, Pcm16MonoResampler};
 use super::sherpa_sys::{self as sys, Api, Opaque};
 use super::sidecar::SessionEvent;
@@ -32,7 +35,7 @@ fn default_speaker(model: &str) -> i32 {
 }
 
 /// The sidecar's `normalizeConfig`: a `LocalConfig::to_json` object with defaults.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LocalSpeech {
     pub models_dir: PathBuf,
     pub dictation_stt: String,
@@ -573,7 +576,7 @@ impl Drop for Vad {
 /// bundled asset on first use.
 pub fn ensure_vad_model(models_dir: &Path, bundled: Option<&Path>) -> Result<PathBuf, String> {
     let dest = models_dir.join("silero-vad").join("silero_vad.onnx");
-    if std::fs::metadata(&dest).is_ok_and(|m| m.is_file() && m.len() > 0) {
+    if super::models::is_whole_file(&dest) {
         return Ok(dest);
     }
     let src = bundled
@@ -585,10 +588,29 @@ pub fn ensure_vad_model(models_dir: &Path, bundled: Option<&Path>) -> Result<Pat
     Ok(dest)
 }
 
+/// What a [`model_check`] child does: loads the library and one model, and drops them.
+pub fn load_model(runtime_dir: &Path, model: Model) -> Result<(), String> {
+    let api = Arc::new(Api::load(runtime_dir)?);
+    match model {
+        Model::Stt(dir) => Recognizer::new(api, &dir).map(drop),
+        Model::Tts(cfg) => Tts::new(api, &cfg).map(drop),
+        Model::Vad(file) => Vad::new(
+            api,
+            &file,
+            Endpointing::default(),
+            mpsc::unbounded_channel().0,
+        )
+        .map(drop),
+    }
+}
+
 /// The in-process local speech engine.
 pub struct NativeSpeech {
     api: Arc<Api>,
+    runtime_dir: PathBuf,
     bundled_vad: Option<PathBuf>,
+    /// The VAD is made anew for every session; its file is checked for the first.
+    vad_checked: AtomicBool,
     stt: Mutex<HashMap<String, Arc<Recognizer>>>,
     tts: Mutex<HashMap<String, Arc<Tts>>>,
     sessions: Mutex<HashMap<String, Arc<Mutex<Vad>>>>,
@@ -610,7 +632,9 @@ impl NativeSpeech {
         tracing::info!(version = %api.version(), dir = %runtime_dir.display(), "native sherpa-onnx loaded");
         Ok(Arc::new(Self {
             api: Arc::new(api),
+            runtime_dir: runtime_dir.to_owned(),
             bundled_vad,
+            vad_checked: AtomicBool::new(false),
             stt: Mutex::default(),
             tts: Mutex::default(),
             sessions: Mutex::default(),
@@ -628,7 +652,14 @@ impl NativeSpeech {
         if let Some(r) = map.get(&key) {
             return Ok(r.clone());
         }
-        let r = Arc::new(Recognizer::new(self.api.clone(), &cfg.model_dir(id)?)?);
+        let dir = cfg.model_dir(id)?;
+        model_check::check(&self.runtime_dir, Model::Stt(dir.clone())).map_err(|e| {
+            format!(
+                "Failed to load the local STT model in {}: {e}",
+                dir.display()
+            )
+        })?;
+        let r = Arc::new(Recognizer::new(self.api.clone(), &dir)?);
         map.insert(key, r.clone());
         Ok(r)
     }
@@ -645,6 +676,13 @@ impl NativeSpeech {
         if let Some(t) = map.get(&key) {
             return Ok(t.clone());
         }
+        let dir = cfg.model_dir(&cfg.tts)?;
+        model_check::check(&self.runtime_dir, Model::Tts(cfg.clone())).map_err(|e| {
+            format!(
+                "Failed to load the local TTS model in {}: {e}",
+                dir.display()
+            )
+        })?;
         let t = Arc::new(Tts::new(self.api.clone(), cfg)?);
         map.insert(key, t.clone());
         Ok(t)
@@ -691,6 +729,11 @@ impl NativeSpeech {
         let me = self.clone();
         let vad = blocking(move || {
             let model = ensure_vad_model(&cfg.models_dir, me.bundled_vad.as_deref())?;
+            if !me.vad_checked.load(Relaxed) {
+                model_check::check(&me.runtime_dir, Model::Vad(model.clone()))
+                    .map_err(|e| format!("Failed to load {}: {e}", model.display()))?;
+                me.vad_checked.store(true, Relaxed);
+            }
             Vad::new(me.api.clone(), &model, endpointing.unwrap_or_default(), tx)
         })
         .await?;
@@ -908,9 +951,9 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("Failed to load the local STT model"), "{err}");
-        // Missing files fail before sherpa sees them.
+        // A model that was never downloaded is an error too.
         let err = native.synthesize(&config, "hi").await.unwrap_err();
-        assert!(err.contains("Missing TTS model"), "{err}");
+        assert!(err.contains("Failed to load the local TTS model"), "{err}");
         let _ = std::fs::remove_dir_all(root);
     }
 }

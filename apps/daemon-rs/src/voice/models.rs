@@ -8,7 +8,7 @@
 //! Differences from Node: a feature waits only for the models it uses, a settings change
 //! retries a failed download, and spoken alerts get their voice with voice mode off.
 
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -147,10 +147,54 @@ fn required(c: &SpeechConfig) -> Vec<String> {
     ids
 }
 
-/// `hasRequiredFiles`: directories, and files that are not empty.
+/// A file that is not empty and, for an `.onnx` model, not cut off: an interrupted unpack leaves a
+/// plausible file behind. Models are protobuf, where a field states its length, so this reads a
+/// few bytes at any size. What is not protobuf at all passes; loading it is the real test.
+pub fn is_whole_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    let onnx = path.extension().is_some_and(|e| e == "onnx");
+    meta.is_file() && meta.len() > 0 && !(onnx && cut_off(path, meta.len()).unwrap_or(false))
+}
+
+fn cut_off(path: &Path, size: u64) -> std::io::Result<bool> {
+    fn varint(file: &mut impl Read) -> std::io::Result<u64> {
+        let mut value = 0;
+        for shift in (0..64).step_by(7) {
+            let mut byte = [0];
+            file.read_exact(&mut byte)?;
+            value |= u64::from(byte[0] & 0x7f) << shift;
+            if byte[0] < 0x80 {
+                break;
+            }
+        }
+        Ok(value)
+    }
+    let mut file = std::io::BufReader::with_capacity(64, std::fs::File::open(path)?);
+    while file.stream_position()? < size {
+        // The low bits of a field's tag say how long it is.
+        let skip = match varint(&mut file)? & 7 {
+            0 => varint(&mut file).map(|_| 0)?,
+            1 => 8,
+            2 => varint(&mut file)?,
+            5 => 4,
+            _ => return Ok(false),
+        };
+        let end = file.stream_position()?.saturating_add(skip);
+        if end > size {
+            return Ok(true);
+        }
+        file.seek(SeekFrom::Start(end))?;
+    }
+    Ok(false)
+}
+
+/// `hasRequiredFiles`: directories, and [whole](is_whole_file) files.
 fn complete(dir: &Path, spec: &Spec) -> bool {
     spec.required.iter().all(|file| {
-        std::fs::metadata(dir.join(file)).is_ok_and(|m| m.is_dir() || (m.is_file() && m.len() > 0))
+        let path = dir.join(file);
+        path.is_dir() || is_whole_file(&path)
     })
 }
 
