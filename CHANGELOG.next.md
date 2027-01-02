@@ -11,7 +11,7 @@ Short notes for each Frogg Next release, newest first.
 - Layout sits with the themes in Settings and no longer changes with your colours: keep Theme's own, or
   pick one layout for every theme. The layout you use now carries over.
 - In the Dock layout the list is a floating sidebar with round corners, and goes soon after the mouse
-  leaves it.
+  leaves it. In Settings, Files, Source control and other tools it stays, with the page beside it.
 - Settings and other fixed-width pages are centred in the layouts with a centred conversation, tools
   along the top or no list beside them.
 - Every theme was checked for readability and reach. Code comments, hints on highlighted rows and

@@ -371,6 +371,13 @@ pub fn Shell() -> impl IntoView {
     let phone = Memo::new(move |_| ff.get() == FormFactor::Phone);
     let fold = ui.column_folded;
     let frame = Memo::new(move |_| Frame::of(app.theme.layout.get(), docked.get() && !fold.get()));
+    // The dock's floating list: whether it shows, and whether it stays. It stays where it is the way
+    // around the page (Settings, Files, changes); over a conversation it comes and goes.
+    let floating = Memo::new(move |_| {
+        let stays = docked.get() && !tool.get().is_chat_tool() && in_plugin.with(Option::is_none);
+        (stays || ui.list_open.get()).then_some(stays)
+    });
+    let empty = Memo::new(move |_| !has_detail(app));
     // A tool this host or device stops offering (Companion gated off, terminals merged into
     // Sessions) falls back to Sessions rather than leaving a dead pane.
     Effect::new(move |_| {
@@ -489,18 +496,18 @@ pub fn Shell() -> impl IntoView {
                                     {detail}
                                 };
                                 view! {
-                                    <div class="fill row rel drawer-host">
+                                    <div class="fill row rel drawer-host" class:beside=move || f.dock && floating.get() == Some(true)>
                                         {main(f, inner.into_any())}
                                         {move || {
-                                            let has = has_detail(app);
                                             if f.dock {
                                                 // Floats over the page, which stays clear behind it.
-                                                return ui.list_open.get().then(|| view! {
-                                                    <super::float_list::FloatList stay=Signal::derive(move || !has)>
-                                                        {parts(f, side().into_any())}
+                                                return floating.get().map(|stays| view! {
+                                                    <super::float_list::FloatList stays=stays empty=empty>
+                                                        {parts(f, side.into_any())}
                                                     </super::float_list::FloatList>
                                                 }.into_any());
                                             }
+                                            let has = has_detail(app);
                                             (ui.list_open.get() || !has).then(|| view! {
                                                 {has.then(|| view! { <div class="scrim m-fade-in" on:click=move |_| ui.list_open.set(false)></div> })}
                                                 <div class="side drawer">{parts(f, side().into_any())}</div>

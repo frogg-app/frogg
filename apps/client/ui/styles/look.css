@@ -810,6 +810,16 @@
   background: var(--raise);
   box-shadow: 0 14px 44px color-mix(in srgb, var(--shadow) 42%, transparent);
 }
+/* Where it stays, the page sits beside it. */
+.drawer-host.beside {
+  background: var(--bg2);
+}
+.drawer-host.beside > .main-split {
+  margin-left: calc(var(--side-w) + 24px);
+}
+:root[data-side="right"] .drawer-host.beside > .main-split {
+  margin: 0 calc(var(--side-w) + 24px) 0 0;
+}
 :root[data-side="right"] .side.drawer.float {
   left: auto;
   right: 12px;
