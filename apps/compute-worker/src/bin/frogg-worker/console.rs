@@ -18,6 +18,10 @@ frogg-worker --status           what it is doing, and the code to approve
 frogg-worker --check            whether this PC can run jobs
 frogg-worker --builds on|off    take build jobs
 frogg-worker --ci on|off        take CI jobs
+frogg-worker --sandbox on|off   run jobs in the sandbox. Off is for a Frogg host you trust fully:
+                                jobs can then read and change all you can (Linux only)
+frogg-worker --remote-sandbox on|off
+                                let people in Frogg turn the sandbox off
 frogg-worker --updates on|off   update by itself
 frogg-worker --set <name> <n>   change a limit, such as idleCpuPercent
 frogg-worker --settings         all limits
@@ -56,6 +60,10 @@ pub fn command() -> Option<io::Result<()>> {
             println!("{}", if running { text.trim() } else { "Not running" });
             Ok(())
         }
+        #[cfg(target_os = "linux")]
+        ["--check"] if config::load().is_ok_and(|c| c.no_sandbox) => crate::sandbox::probe_bare()
+            .map(|()| println!("This PC can run jobs, without a sandbox."))
+            .map_err(io::Error::other),
         ["--check"] => crate::sandbox::probe()
             .map(|()| println!("This PC can run jobs."))
             .map_err(io::Error::other),
@@ -66,6 +74,16 @@ pub fn command() -> Option<io::Result<()>> {
         }),
         ["--ci", to @ ("on" | "off")] => change(&|c| {
             c.accept_ci = to == "on";
+            true
+        }),
+        #[cfg(target_os = "linux")]
+        ["--sandbox", to @ ("on" | "off")] => change(&|c| {
+            c.no_sandbox = to == "off";
+            true
+        }),
+        #[cfg(target_os = "linux")]
+        ["--remote-sandbox", to @ ("on" | "off")] => change(&|c| {
+            c.remote_sandbox = to == "on";
             true
         }),
         ["--updates", to @ ("on" | "off")] => change(&|c| {

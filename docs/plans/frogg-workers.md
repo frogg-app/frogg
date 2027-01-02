@@ -149,7 +149,11 @@ Then:
   they mean to.
 - Changing the setting ends running jobs and reconnects, so that Frogg hears which way it is.
 
-Code: `host` in `src/bin/frogg-worker/sandbox.rs`. Tested on Linux through the development build, which runs
+On Linux (after 0.8.11) jobs keep the systemd scope of the sandbox, without Bubblewrap: the limits for CPU, memory and
+processes hold, and all a job started ends with it. `frogg-worker --sandbox off` does it on a PC without a screen, and
+`--remote-sandbox on` lets Frogg do it.
+
+Code: `host` in `src/bin/frogg-worker/sandbox.rs`, and `guest` in `linux.rs`. Tested on Linux through the development build, which runs
 the same way. On a real PC a CI job started and ran, but none has finished yet.
 
 ## Phases
@@ -330,7 +334,7 @@ it, a line of JSON a second, and reads what was pressed. It needs WebKitGTK 4.1,
 - **Tools:** GitHub's runner, Node and a Rust pack exist for Linux; builds also find what is installed in `/usr`.
 - **Updates:** the worker becomes the new version in the same process, since systemd would end one started beside it. At the
   next start, the installed one goes on to the newest in `versions`.
-- **No** arm64 package and no way to run without the sandbox yet.
+- **No** arm64 package yet.
 
 Code: `linux.rs` and `linux_pc.rs` in `src/bin/frogg-worker`, `linux/install.sh`. Tried on 2026-12-31 in a fresh Ubuntu 24.04
 VM: install, pairing, browsers, builds, the limits, and a worker that was killed. **Not yet tried:** a real desktop, a

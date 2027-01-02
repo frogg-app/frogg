@@ -44,9 +44,10 @@ pub struct Sandbox {
     bare: bool,
 }
 
-/// A development build has no sandbox to offer, whatever the owner chose.
+/// Whether `host` runs the jobs. A development build has no sandbox to offer, whatever the owner chose.
+/// On Linux `os` does it with and without a sandbox: the control group is there either way.
 fn on_host(bare: bool) -> bool {
-    bare || cfg!(all(not(windows), feature = "dev-no-sandbox"))
+    (bare && !cfg!(target_os = "linux")) || cfg!(all(not(windows), feature = "dev-no-sandbox"))
 }
 
 /// `runtime` is shared read-only, and so is `packs` when builds or CI jobs are on. `channel` is the only folder
@@ -79,7 +80,11 @@ pub fn start(
         true => host::guest(runtime, packs, &channel),
         false => {
             #[cfg(target_os = "linux")]
-            os::start_at(cpu);
+            {
+                os::start_at(cpu);
+                os::guest(&id, runtime, packs, &channel, bare)
+            }
+            #[cfg(not(target_os = "linux"))]
             os::guest(&id, runtime, packs, &channel)
         }
     };
@@ -121,7 +126,7 @@ pub fn start(
                     }
                 }
             });
-            let what = if host { "helper" } else { "sandbox" };
+            let what = if host || bare { "helper" } else { "sandbox" };
             crate::say!("{what} ready in {:.1} s", t.elapsed().as_secs_f32());
             Ok((
                 Sandbox {
@@ -242,6 +247,8 @@ pub fn host_processes() -> std::collections::HashSet<usize> {
 pub use os::cpu_time;
 #[cfg(not(windows))]
 pub use os::probe;
+#[cfg(target_os = "linux")]
+pub use os::probe_bare;
 
 /// What only the Linux sandbox does.
 #[cfg(not(target_os = "linux"))]
@@ -608,7 +615,7 @@ mod host {
 }
 
 /// Lets a helper that runs without a sandbox begin. It waits for this, see `frogg-worker-guest`.
-#[cfg(any(windows, feature = "dev-no-sandbox"))]
+#[cfg(any(windows, target_os = "linux", feature = "dev-no-sandbox"))]
 fn go(guest: &mut Child) -> io::Result<()> {
     io::Write::write_all(&mut guest.stdin.take().expect("piped"), b"go\n")
 }

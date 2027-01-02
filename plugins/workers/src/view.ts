@@ -245,9 +245,8 @@ function sandboxNote(c: Computer): string {
     return c.sandbox.mayTurnOff
       ? "on"
       : "on. To turn it off from here, first turn on **Let Frogg turn the sandbox off** in Frogg Worker on that PC";
-  return c.os === "windows"
-    ? "on. Turning it off from here needs a Frogg Worker newer than 0.8.10"
-    : "on, always on this system";
+  const since = c.os === "windows" ? "0.8.10" : "0.8.11";
+  return `on. Turning it off from here needs a Frogg Worker newer than ${since}`;
 }
 
 /** Turns the sandbox on or off, where that can be done from here. */

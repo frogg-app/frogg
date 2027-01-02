@@ -123,7 +123,7 @@ fn connect(address: &str) -> io::Result<TcpStream> {
 }
 
 /// Whether this build can run jobs without a sandbox.
-const CAN_GO_BARE: bool = cfg!(any(windows, feature = "dev-no-sandbox"));
+const CAN_GO_BARE: bool = cfg!(any(windows, target_os = "linux"));
 
 /// What this PC says about itself.
 fn about(no_sandbox: bool) -> serde_json::Value {
@@ -396,7 +396,7 @@ impl App {
     }
 
     /// Turns the sandbox off or on again, from the status window. `watch_pc` ends what runs the old way.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     pub fn toggle_sandbox(&self) -> io::Result<()> {
         let mut config = self.config.lock().unwrap();
         config.no_sandbox = !config.no_sandbox;
@@ -409,7 +409,7 @@ impl App {
     }
 
     /// Turns on or off whether Frogg may turn the sandbox off, from the status window.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     pub fn toggle_remote_sandbox(&self) -> io::Result<()> {
         let mut config = self.config.lock().unwrap();
         config.remote_sandbox = !config.remote_sandbox;
