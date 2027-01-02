@@ -488,6 +488,14 @@ pub fn apply_layout(l: &layouts::LayoutDef) {
         ("aside", if l.aside { "on" } else { "off" }),
         ("aside-place", l.aside_place.as_str()),
         ("surface", l.surface.as_str()),
+        (
+            "pages",
+            if l.centred_pages() {
+                "centred"
+            } else {
+                "start"
+            },
+        ),
         ("rail", if l.rail_w < 56 { "slim" } else { "wide" }),
         ("col-search", if l.column_search { "on" } else { "off" }),
         ("list", if l.quiet_list() { "quiet" } else { "full" }),

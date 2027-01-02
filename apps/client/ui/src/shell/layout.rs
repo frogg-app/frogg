@@ -485,7 +485,7 @@ pub fn Shell() -> impl IntoView {
                                 // Not docked (portrait tablet, a focus layout, a folded sidebar):
                                 // the column slides over the main pane as a drawer.
                                 let inner = view! {
-                                    {(!f.rail && !f.tabs).then(|| view! { <DrawerToggle /> })}
+                                    {(!f.rail && !f.tabs && !f.dock).then(|| view! { <DrawerToggle /> })}
                                     {detail}
                                 };
                                 view! {
@@ -493,10 +493,18 @@ pub fn Shell() -> impl IntoView {
                                         {main(f, inner.into_any())}
                                         {move || {
                                             let has = has_detail(app);
+                                            if f.dock {
+                                                // Rises from the dock; the page stays clear behind it.
+                                                return ui.list_open.get().then(|| view! {
+                                                    <super::popout_list::PopoutList stay=Signal::derive(move || !has)>
+                                                        {parts(f, side().into_any())}
+                                                    </super::popout_list::PopoutList>
+                                                }.into_any());
+                                            }
                                             (ui.list_open.get() || !has).then(|| view! {
                                                 {has.then(|| view! { <div class="scrim m-fade-in" on:click=move |_| ui.list_open.set(false)></div> })}
                                                 <div class="side drawer">{parts(f, side().into_any())}</div>
-                                            })
+                                            }.into_any())
                                         }}
                                     </div>
                                 }

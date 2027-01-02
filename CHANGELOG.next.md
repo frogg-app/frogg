@@ -10,6 +10,9 @@ Short notes for each Frogg Next release, newest first.
   the list.
 - Layout sits with the themes in Settings and no longer changes with your colours: keep Theme's own, or
   pick one layout for every theme. The layout you use now carries over.
+- In the Dock layout a tool's list is a rounded card over its icon, and goes soon after the mouse leaves.
+- Settings and other fixed-width pages are centred in the layouts with a centred conversation, tools
+  along the top or no list beside them.
 - Midnight opens in Islands, Forest in Top bar, Dawn in Dock and Phosphor in Workbench.
 - Drag the lines between panes to resize the session list, the changes and terminals pane and the
   conversation. Each layout remembers its sizes; double-click a line to reset it.

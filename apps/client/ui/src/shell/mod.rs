@@ -19,6 +19,7 @@ pub mod palette;
 pub mod panel_head;
 pub mod phone_tabs;
 pub mod popout;
+pub mod popout_list;
 pub mod rail;
 pub mod side_chats;
 pub mod side_nav;

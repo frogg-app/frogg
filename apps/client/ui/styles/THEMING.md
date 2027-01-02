@@ -169,7 +169,7 @@ On `<html>`: `data-layout`, `data-nav` (`rail` | `sidebar` | `top` | `dock` | `p
 `data-composer` (`docked` | `floating` | `inline`), `data-usage` (`header` | `composer`); widths as `--rail-w`, `--side-w`, `--tl-w`
 (timeline column, gutters included) and `--tl-gutter`. A layout may also move the phone, docked
 and desktop breakpoints (default 700, 900, 1100 px). Phones always use the tab layout.
-Style by these values, not by `data-layout`: a custom layout has an id of its own. Derived for that:
+Style by these values, not by `data-layout`: a custom layout has an id of its own. Derived for that: `data-pages` (`centred` | `start`, where Settings and other fixed-width pages sit),
 `data-rail` (`slim` | `wide`), `data-col-search` and `data-list` (`quiet` | `full`).
 
 What each value mounts:
