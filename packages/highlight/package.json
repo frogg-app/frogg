@@ -1,6 +1,6 @@
 {
   "name": "@frogg/highlight",
-  "version": "1.8.0-next.64",
+  "version": "1.8.0-next.65",
   "files": [
     "dist",
     "!dist/**/*.map",
