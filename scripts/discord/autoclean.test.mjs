@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { addRefs, isCleanup, planCleanup, runCleanup } from "./autoclean.mjs";
+import { addRefs, isCleanup, planCleanup, runCleanup, takeOpen } from "./autoclean.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "autoclean-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -74,4 +74,13 @@ test("a merged, clean branch is removed with its worktree, and nothing else", ()
   assert.ok(existsSync(dirty) && existsSync(open));
   assert.equal(git(dir, "ls-remote", "--heads", "origin", "done"), "");
   assert.notEqual(git(dir, "ls-remote", "--heads", "origin", "open"), "");
+});
+
+test("--open needs a reason from the list, or the card keeps Clean up", () => {
+  const args = ["--title", "x", "--open", "ci", "-"];
+  assert.equal(takeOpen(args), true);
+  assert.deepEqual(args, ["--title", "x", "-"]);
+  assert.equal(takeOpen(["-"]), false);
+  assert.throws(() => takeOpen(["--open", "-"]), /Drop --open/);
+  assert.throws(() => takeOpen(["--open"]), /Drop --open/);
 });

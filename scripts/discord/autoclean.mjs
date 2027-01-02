@@ -8,6 +8,21 @@ const SCRIPT = fileURLToPath(new URL("./cleanup", import.meta.url));
 
 export const isCleanup = (label) => /^clean up\b/i.test(label ?? "");
 
+// What may keep Clean up off a done card. "They might reply" is not one: they click it when they are done.
+const OPEN_REASONS = ["ci", "server", "session", "branch", "decision"];
+
+// Takes `--open <reason>` out of a `triage done` argument list. Returns whether it was there.
+export function takeOpen(args) {
+  const i = args.indexOf("--open");
+  if (i < 0) return false;
+  if (!OPEN_REASONS.includes(args[i + 1]))
+    throw new Error(
+      `--open hides the Clean up button, so it needs what is still pending: --open ${OPEN_REASONS.join("|")}. Nothing pending (an answer, or waiting to hear back)? Drop --open`,
+    );
+  args.splice(i, 2);
+  return true;
+}
+
 // What a thread's cards have reported so far, plus one more card's fields ([[name, value]]).
 export function addRefs(refs, fields) {
   const pick = (re) => fields.filter(([k]) => re.test(k)).map(([, v]) => v.trim());

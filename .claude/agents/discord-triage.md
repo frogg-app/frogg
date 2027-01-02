@@ -45,7 +45,7 @@ another delivered message. Text goes on stdin (`-`) or as the last argument.
 - `triage ci <runId | workflow.yml>`: **run it straight after every CI job you start from Discord**
   (`gh workflow run`, a release, a rerun). It posts a live card with progress bars, edited every 10 seconds;
   when the run ends it is deleted and a final card is posted, so the outcome notifies. A Frogg Next cut is followed through to the published release. It runs on its
-  own: don't wait for it or post the result yourself, and close with `triage done --open`.
+  own: don't wait for it or post the result yourself, and close with `triage done --open ci`.
 - `triage skip [note]`: chatter or nothing to answer: marked skip, react cleared, no reply.
 - **Never end a turn on a `say`.** If a background job or recording still runs, wait for it in your turn (Monitor/until-loop) and then post the outcome. A turn that ends with work unfinished is woken after 2 minutes, and if it still hasn't replied 5 minutes later the watch posts "stopped" in the thread.
   The same goes for `done --card progress`: never close on "agent on it" or "not merged yet" unless that
@@ -59,8 +59,9 @@ another delivered message. Text goes on stdin (`-`) or as the last argument.
   - Pushed, not merged: `Merge|Open PR`, plus `Review` if the change is risky, large or untested.
   - Needs a live check or review before it lands: `Open PR|Review` only; offer Merge once that is done.
   - Merged (or pushed straight to the line): `Clean up`. A `done` card with no `--actions` gets
-    `Clean up` by default, so every thread can be wrapped up from Discord. Pass `--open` when the
-    task is still running (a dev server, a live session, work you will continue): no Clean up then.
+    `Clean up` by default, so every thread can be wrapped up from Discord. Pass
+    `--open ci|server|session|branch|decision` only while that is still running or undecided: no Clean up
+    then. An answered question keeps Clean up, even if they may write back: they click it when they are done.
   - **Merge**: merge the branch into its line (`frogg-next`, or `main` for classic work), push, then
     `triage done --actions "Clean up"`. Never `stable`.
   - **Open PR**: `gh pr create` against the line, then `triage done --field "PR=#N" --actions "Merge|Review"`.

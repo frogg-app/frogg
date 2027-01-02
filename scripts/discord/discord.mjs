@@ -55,7 +55,7 @@ import { tablesToImages } from "./table-image.mjs";
 import { chartsToImages, stackImages } from "./chart-image.mjs";
 import { mergedInto, mergedLabel, versionField } from "./merged.mjs";
 import { findRun, github, tracker } from "./ci-card.mjs";
-import { addRefs, isCleanup, planCleanup, runCleanup } from "./autoclean.mjs";
+import { addRefs, isCleanup, planCleanup, runCleanup, takeOpen } from "./autoclean.mjs";
 import { answerItem, askQuestion, cardFor, prompts, relayItem, whoOf } from "./relay.mjs";
 import {
   classify,
@@ -2367,10 +2367,9 @@ async function triage([verb, ...args]) {
       // (archived) from Discord even when there is no branch or worktree left to remove.
       const ck = args.indexOf("--card");
       const kind = ck >= 0 ? args[ck + 1] : "done";
-      // --open: the task is still running (dev server, live session), so no Clean up.
-      const open = args.indexOf("--open");
-      if (open >= 0) args.splice(open, 1);
-      if (!acts.length && !args.includes("--plain") && open < 0 && kind === "done")
+      // --open <reason>: something is still running or undecided, so no Clean up.
+      const open = takeOpen(args);
+      if (!acts.length && !args.includes("--plain") && !open && kind === "done")
         acts.push("Clean up");
       // Clean up only once the work has landed: never beside Merge/Open PR.
       if (acts.includes("Merge") || acts.includes("Open PR"))
