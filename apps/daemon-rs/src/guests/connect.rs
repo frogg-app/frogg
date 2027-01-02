@@ -73,6 +73,18 @@ impl Connect {
         }))
     }
 
+    /// An id for a new sandbox. The gateway has its name made already: Cloudflare takes some two
+    /// minutes to use a new one everywhere.
+    pub async fn id(&self) -> Result<String, String> {
+        let answer = self.call("POST", "", String::new()).await?;
+        let id = answer["id"].as_str().unwrap_or_default();
+        let plain = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
+        match id.len() == 12 && id.chars().all(plain) {
+            true => Ok(id.into()),
+            false => Err(SILENT.into()),
+        }
+    }
+
     /// Says where the sandbox is now.
     pub async fn tell(&self, id: &str, port: u16) -> Result<Place, String> {
         let body = json!({ "port": port });
@@ -118,7 +130,7 @@ impl Connect {
         key.set_sensitive(true);
         let request = axum::http::Request::builder()
             .method(method)
-            .uri(format!("{}/sandboxes/{id}", self.url))
+            .uri(format!("{}/sandboxes/{id}", self.url).trim_end_matches('/'))
             .header("authorization", key)
             .header("content-type", "application/json")
             .body(Full::new(Bytes::from(body)))
@@ -171,7 +183,7 @@ mod tests {
             return (StatusCode::BAD_GATEWAY, error.to_string());
         }
         let place = json!({ "link": format!("https://s.example.com/connect/{ID}"),
-            "page": format!("https://{ID}-s.example.com") });
+            "page": format!("https://{ID}-s.example.com"), "id": ID });
         (StatusCode::OK, place.to_string())
     }
 
@@ -189,6 +201,7 @@ mod tests {
             host: "s.example.com".into(),
             key: Secret::new(key),
         };
+        assert_eq!(with("KEY").id().await.unwrap(), ID);
         let place = with("KEY").tell(ID, 4321).await.unwrap();
         assert_eq!(place.link, format!("https://s.example.com/connect/{ID}"));
         assert_eq!(place.page, format!("https://{ID}-s.example.com"));
@@ -198,6 +211,7 @@ mod tests {
         assert_eq!(
             all,
             [
+                "POST /sandboxes ".to_string(),
                 format!("PUT /sandboxes/{ID} {{\"port\":4321}}"),
                 format!("DELETE /sandboxes/{ID} "),
                 format!("DELETE /sandboxes/{ID}/record "),

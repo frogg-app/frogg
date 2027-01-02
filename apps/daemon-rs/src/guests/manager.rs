@@ -29,8 +29,9 @@ const MAX_SANDBOXES: usize = 8;
 const PASSWORD_MIN: usize = 8;
 const PASSWORD_MAX: usize = 256;
 const START_LIMIT: Duration = Duration::from_secs(90);
-/// For its public address to answer, once cloudflared says the tunnel is there.
-const PUBLIC_LIMIT: Duration = Duration::from_secs(90);
+/// For its public address to answer, once cloudflared says the tunnel is there. Cloudflare can take
+/// two minutes to use a new name everywhere.
+const PUBLIC_LIMIT: Duration = Duration::from_secs(180);
 /// What a sandbox may keep on the host's disk, its copy of the project included. Nothing without
 /// root can stop a write, so this is looked at while it runs (`disk.rs`).
 const DISK_LIMIT: u64 = 20 << 30;
@@ -372,7 +373,14 @@ impl Guests {
         disk::room(&self.settings.home)?;
         container::choose(&self.settings.image, &clis).await?;
 
-        let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
+        let connect = match tunnel && label.is_none() {
+            true => Connect::load(self.records.root())?,
+            false => None,
+        };
+        let id = match connect {
+            Some(connect) => connect.id().await?,
+            None => uuid::Uuid::new_v4().simple().to_string()[..12].to_string(),
+        };
         let dir = self.records.dir(&id);
         private_dir(self.records.root())?;
         let made = async {

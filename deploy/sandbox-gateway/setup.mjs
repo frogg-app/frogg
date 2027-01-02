@@ -178,9 +178,9 @@ function start(dir, settings) {
 
 const stop = (settings) => docker("rm", "-f", ...names(settings));
 
-/** A new name can take a minute to work everywhere. */
+/** A new name takes some two minutes to work everywhere. */
 async function works(url) {
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 80; i++) {
     const reply = await fetch(url, {
       signal: AbortSignal.timeout(5_000),
     }).catch(() => null);
@@ -194,7 +194,7 @@ async function remove({ on, saved, dir, connect, agreed }) {
   if (!saved) throw new Stop(`There is no gateway in ${dir}.`);
   const call = cloudflare(saved);
   const records = dns(call, saved);
-  const all = await records.all();
+  const all = (await records.all()).map((r) => r.name);
   say(`Stops the gateway and deletes at Cloudflare:\n  tunnel       ${saved.tunnel}`);
   for (const name of all) say(`  DNS record   ${name}`);
   if (on["dry-run"] || !(await agreed())) return say("Nothing was changed.");
@@ -256,7 +256,7 @@ export async function main(args) {
   say(`On this computer:
   write            ${dir}  (holds the API token; only you can read it)
   start            2 Docker containers: the gateway and its tunnel
-Each public sandbox then gets a DNS record of its own, <id>-${host}, deleted with it.`);
+Each public sandbox then gets a DNS record of its own, <id>-${host}, deleted with it. Two are kept ready.`);
   if (on["dry-run"] || !(await agreed())) return say("Nothing was changed.");
 
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -294,7 +294,7 @@ Each public sandbox then gets a DNS record of its own, <id>-${host}, deleted wit
   });
   const here = path.dirname(fileURLToPath(import.meta.url));
   copyFileSync(path.join(here, "gateway.mjs"), path.join(dir, "gateway.mjs"));
-  say("Starting…");
+  say("Starting. Cloudflare takes some two minutes to use the new name everywhere…");
   start(dir, settings);
   await dns(call, settings).add(host);
   save(connect, {

@@ -16,18 +16,23 @@ const { ANSWER, check, devices, errors, failures, finish, leave, open, owner, ro
   await import("./sandbox-host.mts");
 
 interface Records {
-  add(name: string): Promise<void>;
+  add(name: string, spare?: boolean): Promise<void>;
+  use(name: string): Promise<void>;
+  all(): Promise<{ name: string; spare: boolean }[]>;
   remove(name: string): Promise<void>;
 }
 const source = new URL("../../../deploy/sandbox-gateway/gateway.mjs", import.meta.url).href;
 const { gateway } = (await import(source)) as {
   gateway(at: { host: string; key: string }, records: Records): { front: Server; admin: Server };
 };
-const names = new Set<string>();
+/** Names, and whether each is a spare. */
+const names = new Map<string, boolean>();
 const { front, admin } = gateway(
   { host: HOST, key: "KEY" },
   {
-    add: async (name) => void names.add(name),
+    add: async (name, spare = false) => void names.set(name, spare),
+    use: async (name) => void names.set(name, false),
+    all: async () => [...names].map(([name, spare]) => ({ name, spare })),
     remove: async (name) => void names.delete(name),
   },
 );
@@ -59,7 +64,7 @@ async function run() {
   const password = /· (\S+)/.exec(text)?.[1] ?? "";
   const id = String(host.sandboxes()[0].id);
   check(link === `https://${HOST}/connect/${id}`, `ready at ${link}`);
-  check(names.has(`${id}-${HOST}`), "its name was added");
+  check(names.get(`${id}-${HOST}`) === false, "its name was added");
   await page.getByRole("button", { name: "Done" }).click();
   await page.getByText("Links stay the same").waitFor();
   check((await page.getByText("a new one each time").count()) === 0, "nothing says it changes");
@@ -119,7 +124,7 @@ async function run() {
   await row.getByRole("button", { name: "Remove…" }).click();
   await page.getByRole("button", { name: "Remove and delete copy" }).click();
   await row.waitFor({ state: "detached" });
-  check(names.size === 0, "removed, its name is gone too");
+  check(!names.has(`${id}-${HOST}`), "removed, its name is gone too");
   check(!existsSync(path.join(root, `home/guests/${id}`)), "and its files");
 }
 

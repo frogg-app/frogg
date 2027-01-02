@@ -55,6 +55,11 @@ const api = http.createServer(async (req, res) => {
     state.records.push({ id: `r${state.next++}`, ...JSON.parse(text) });
     return say({});
   }
+  if (req.method === "PATCH") {
+    const record = state.records.find((r) => at.endsWith(`/${r.id}`));
+    Object.assign(record, JSON.parse(text));
+    return say({});
+  }
   if (req.method === "DELETE") {
     const id = at.split("/").at(-1);
     state.records = state.records.filter((r) => r.id !== id);
@@ -81,7 +86,7 @@ const records = dns(cloudflare({ api: apiUrl, token: "TOKEN" }), {
   zone: "z1",
   tunnel: TUNNEL,
 });
-const { front, admin } = gateway({ host: HOST, key: "KEY" }, records);
+const { front, admin, begin } = gateway({ host: HOST, key: "KEY" }, records);
 const [frontPort, adminPort] = [await listen(front), await listen(admin)];
 
 const seen = [];
@@ -215,6 +220,30 @@ test("a sandbox nobody repeats is forgotten", async (t) => {
   t.mock.timers.tick(20_000);
   assert.equal((await ask(PAGE, "/")).status, 503);
   await tell("DELETE", `/sandboxes/${ID}/record`);
+});
+
+test("names are made ahead of need, and not again after a restart", async () => {
+  fresh();
+  await begin();
+  const spare = () => state.records.filter((r) => r.comment.endsWith("spare")).map((r) => r.name);
+  const before = spare();
+  assert.equal(before.length, 2);
+  const again = gateway({ host: HOST, key: "KEY" }, records);
+  await again.begin();
+  assert.deepEqual(spare(), before);
+
+  const { id } = await tell("POST", "/sandboxes");
+  assert.equal(`${id}-${HOST}`, before[0]);
+  for (let i = 0; i < 100 && spare().length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(spare().length === 2 && !spare().includes(before[0]));
+  calls.length = 0;
+  await tell("PUT", `/sandboxes/${id}`, { port: sandboxPort });
+  assert.deepEqual(calls, []);
+  await tell("DELETE", `/sandboxes/${id}/record`);
+  assert.deepEqual(
+    state.records.map((r) => r.name),
+    spare(),
+  );
 });
 
 test("a DNS record of someone else is left alone", async () => {

@@ -41,10 +41,11 @@ browser ── Cloudflare ── one tunnel ── gateway ─┬─ sandbox A
    the computer itself only.
 2. Frogg tells the gateway each sandbox's port, with a key only the two have, and repeats it every 30 seconds.
    One it stops hearing about is forgotten after 90.
-3. `/connect/<id>` sends the browser to `https://<id>-sandbox.example.com/`. Each sandbox needs a host name of
+3. Cloudflare takes some two minutes to use a new name everywhere, so the gateway has two spare ones ready.
+4. `/connect/<id>` sends the browser to `https://<id>-sandbox.example.com/`. Each sandbox needs a host name of
    its own: whoever is in one can change its page, which on a shared name could read the sign-ins of the
    others.
-4. Stopped, or never there: the same "isn't running" page.
+5. Stopped, or never there: the same "isn't running" page.
 
 The sandbox's own name and password still guard it; the link alone opens nothing.
 

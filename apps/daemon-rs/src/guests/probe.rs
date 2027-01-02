@@ -17,15 +17,21 @@ use serde_json::Value;
 
 const LOOKUP: &str = "https://1.1.1.1/dns-query";
 
-/// Waits until `https://<host>/` shows a page. `edge` stands in for Cloudflare in tests.
+/// Cloudflare's servers learn of a new name one by one, and each try can reach another of them.
+const IN_A_ROW: u32 = 5;
+
+/// Waits until `https://<host>/` shows a page each time. `edge` stands in for Cloudflare in tests.
 pub async fn wait(host: &str, edge: Option<SocketAddr>, limit: Duration) -> bool {
     let asking = async {
+        let mut good = 0;
         loop {
             let once = tokio::time::timeout(Duration::from_secs(8), answers(host, edge)).await;
-            if once == Ok(true) {
+            good = if once == Ok(true) { good + 1 } else { 0 };
+            if good == IN_A_ROW {
                 return;
             }
-            tokio::time::sleep(Duration::from_millis(700)).await;
+            let pause = if good > 0 { 100 } else { 700 };
+            tokio::time::sleep(Duration::from_millis(pause)).await;
         }
     };
     tokio::time::timeout(limit, asking).await.is_ok()
@@ -102,7 +108,9 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let edge = listener.local_addr().ok();
         tokio::spawn(async move {
-            for status in ["530 No Tunnel", "502 Bad Gateway", "200 OK"] {
+            let (bad, ok) = ("502 Bad Gateway", "200 OK");
+            // One server that knows the name already, among others that do not.
+            for status in [bad, ok, ok, bad, ok, ok, ok, ok, ok] {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let mut head = [0u8; 1024];
                 let n = stream.read(&mut head).await.unwrap();
@@ -112,12 +120,8 @@ mod tests {
                 stream.write_all(answer.as_bytes()).await.unwrap();
             }
         });
-        let began = std::time::Instant::now();
         assert!(wait("shop.example.com", edge, Duration::from_secs(10)).await);
-        assert!(
-            began.elapsed() > Duration::from_millis(1300),
-            "the third time"
-        );
+        // It took all nine: nobody answers any more.
         assert!(!wait("shop.example.com", edge, Duration::from_millis(300)).await);
     }
 }

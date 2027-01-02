@@ -4,14 +4,14 @@
 //   https://<id>-sandbox.example.com/          that sandbox's page
 //
 // comes in through one Cloudflare tunnel, and this passes it on to the right sandbox. Frogg says
-// on a second port, which only this computer reaches, where each sandbox is. The first time, this
-// also makes the sandbox's DNS record; when the sandbox is removed it deletes that again.
+// on a second port, which only this computer reaches, where each sandbox is. This
+// also makes the sandboxes' DNS records, two ahead of need, and deletes a removed sandbox's.
 //
 // Each sandbox has a host name of its own on purpose. Whoever is in a sandbox can change its page,
 // and on a shared host name that page could read the sign-in of every other sandbox.
 //
 // setup.mjs installs it. Node 20 or newer, nothing else.
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import http from "node:http";
 import { connect } from "node:net";
@@ -21,6 +21,10 @@ import { fileURLToPath } from "node:url";
 const ID = /^[0-9a-f]{12}$/;
 /** Frogg repeats where a sandbox is twice a minute. Later the port can be another program's. */
 const KEEP_MS = 90_000;
+/** Cloudflare takes some two minutes to use a new name everywhere. Names made ahead are ready at once. */
+const SPARES = 2;
+const NOTE = "Frogg sandboxes";
+const SPARE = "Frogg sandboxes, spare";
 
 export function cloudflare({ api = "https://api.cloudflare.com/client/v4", token }) {
   return async (method, where, body) => {
@@ -48,26 +52,31 @@ export function dns(call, { zone, tunnel }) {
   const find = (name) => call("GET", `/zones/${zone}/dns_records?name=${name}`);
   const ours = (r) => r.type === "CNAME" && r.content === target;
   return {
-    async add(name) {
+    async add(name, spare = false) {
       const there = await find(name);
       if (there.some(ours)) return;
       if (there.length) throw new Error(`${name} has a DNS record already, which is not ours`);
       const record = { type: "CNAME", name, content: target, proxied: true };
       await call("POST", `/zones/${zone}/dns_records`, {
         ...record,
-        comment: "Frogg sandboxes",
+        comment: spare ? SPARE : NOTE,
       });
     },
     async remove(name) {
       for (const record of (await find(name)).filter(ours))
         await call("DELETE", `/zones/${zone}/dns_records/${record.id}`);
     },
+    /** From now on it is a sandbox's. */
+    async use(name) {
+      for (const record of (await find(name)).filter(ours))
+        await call("PATCH", `/zones/${zone}/dns_records/${record.id}`, { comment: NOTE });
+    },
     async all() {
       const found = await call(
         "GET",
         `/zones/${zone}/dns_records?type=CNAME&content=${target}&per_page=100`,
       );
-      return found.filter(ours).map((r) => r.name);
+      return found.filter(ours).map((r) => ({ name: r.name, spare: r.comment === SPARE }));
     },
   };
 }
@@ -128,8 +137,38 @@ async function read(req) {
 export function gateway({ host, key }, records) {
   const sandboxes = new Map();
   const named = new Set();
+  const spares = [];
   const pageOf = (id) => `${id}-${host}`;
   const digest = (text) => createHash("sha256").update(text).digest();
+
+  /** Makes names until there are enough; the oldest is given out first. */
+  let filling = null;
+  const fill = () => {
+    filling ??= (async () => {
+      while (spares.length < SPARES) {
+        const id = randomBytes(6).toString("hex");
+        await records.add(pageOf(id), true);
+        spares.push(id);
+      }
+    })().finally(() => {
+      filling = null;
+    });
+    return filling;
+  };
+  /** Finds the spares of before, so a restart makes no more of them. */
+  const begin = async () => {
+    for (const { name, spare } of await records.all()) {
+      const id = name.slice(0, -host.length - 1);
+      if (spare && name === pageOf(id) && ID.test(id) && !spares.includes(id)) spares.push(id);
+    }
+    await fill();
+  };
+  const take = async () => {
+    const id = spares.shift();
+    if (!id) return randomBytes(6).toString("hex");
+    await records.use(pageOf(id));
+    return id;
+  };
 
   const portOf = (id) => {
     const at = sandboxes.get(id);
@@ -190,6 +229,14 @@ export function gateway({ host, key }, records) {
     if (!timingSafeEqual(given, digest(`Bearer ${key}`)))
       return json(res, 401, { error: "Unauthorized" });
     if (req.url === "/check") return json(res, 200, { ok: true });
+    if (req.url === "/sandboxes" && req.method === "POST") {
+      try {
+        json(res, 200, { id: await take() });
+      } catch (error) {
+        json(res, 502, { error: error.message });
+      }
+      return fill().catch((error) => console.error(error.message));
+    }
     const [, id, gone] = /^\/sandboxes\/([^/?]+)(\/record)?$/.exec(req.url) ?? [];
     if (!id || !ID.test(id)) return json(res, 404, { error: "Not found" });
     try {
@@ -220,14 +267,20 @@ export function gateway({ host, key }, records) {
       return json(res, 502, { error: error.message });
     }
   });
-  return { front, admin };
+  return { front, admin, begin };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const settings = JSON.parse(readFileSync(process.argv[2], "utf8"));
-  const { front, admin } = gateway(settings, dns(cloudflare(settings), settings));
+  const { front, admin, begin } = gateway(settings, dns(cloudflare(settings), settings));
   // Only this computer reaches either one: cloudflared is the way in.
   front.listen(settings.port, "127.0.0.1");
   admin.listen(settings.adminPort, "127.0.0.1");
+  const start = () =>
+    begin().catch((error) => {
+      console.error(error.message);
+      setTimeout(start, 60_000);
+    });
+  start();
   for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => process.exit(0));
 }

@@ -115,9 +115,10 @@ computer, and a sandbox with a public link then gets `<address>.<domain>` for go
   (`{ url, host, key }`, owner-only). The daemon then tells it each sandbox's port at the start and every 30
   seconds, opens no tunnel itself, and the sandbox is at `https://<host>/connect/<id>` for good. That link
   opens `https://<id>-<host>/`: each sandbox has an origin of its own, because whoever is in one can change
-  its page. The gateway holds the token and makes and deletes that name's DNS record. `guests.domain.*`
-  answer `connect: host` when it is used; a connected domain goes first.
-- A sandbox is `running` once its public address answers, or fails after 90 seconds. One that ran
+  its page. The gateway holds the token and makes and deletes that name's DNS record. Cloudflare needs some
+  two minutes to use a new name everywhere, so it has two spare ones ready, and a new sandbox takes its id
+  from there. `guests.domain.*` answer `connect: host` when it is used; a connected domain goes first.
+- A sandbox is `running` once its public address answers five times in a row, or fails after 180 seconds. One that ran
   when the daemon stopped starts again with it, on the newest older image if this version has none.
   A failed start is tried again after 5, 15, 60 and then 300 seconds, unless retrying cannot help.
 - Not proven without a real domain: that the certificate may read the domain's name and delete DNS
