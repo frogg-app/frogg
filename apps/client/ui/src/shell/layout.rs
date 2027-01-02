@@ -494,11 +494,11 @@ pub fn Shell() -> impl IntoView {
                                         {move || {
                                             let has = has_detail(app);
                                             if f.dock {
-                                                // Rises from the dock; the page stays clear behind it.
+                                                // Floats over the page, which stays clear behind it.
                                                 return ui.list_open.get().then(|| view! {
-                                                    <super::popout_list::PopoutList stay=Signal::derive(move || !has)>
+                                                    <super::float_list::FloatList stay=Signal::derive(move || !has)>
                                                         {parts(f, side().into_any())}
-                                                    </super::popout_list::PopoutList>
+                                                    </super::float_list::FloatList>
                                                 }.into_any());
                                             }
                                             (ui.list_open.get() || !has).then(|| view! {

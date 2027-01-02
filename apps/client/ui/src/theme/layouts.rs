@@ -296,10 +296,10 @@ pub const DOCK: LayoutDef = LayoutDef {
     id: "dock",
     label: "Dock",
     description:
-        "Tools in a floating dock at the bottom, the list in a card over it, a centred conversation.",
+        "Tools in a floating dock at the bottom, the list in a floating sidebar, a centred conversation.",
     nav: Nav::Dock,
     sessions: SessionsPlace::Overlay,
-    column_w: 320,
+    column_w: 340,
     status_in_column: true,
     ..SIDEBAR
 };

@@ -10,7 +10,8 @@ Short notes for each Frogg Next release, newest first.
   the list.
 - Layout sits with the themes in Settings and no longer changes with your colours: keep Theme's own, or
   pick one layout for every theme. The layout you use now carries over.
-- In the Dock layout a tool's list is a rounded card over its icon, and goes soon after the mouse leaves.
+- In the Dock layout the list is a floating sidebar with round corners, and goes soon after the mouse
+  leaves it.
 - Settings and other fixed-width pages are centred in the layouts with a centred conversation, tools
   along the top or no list beside them.
 - Midnight opens in Islands, Forest in Top bar, Dawn in Dock and Phosphor in Workbench.

@@ -777,36 +777,20 @@
   border-radius: var(--r-dock, 14px);
   box-shadow: 0 6px 22px color-mix(in srgb, var(--shadow) 30%, transparent);
 }
-/* The dock's list: a card over the tool it belongs to (shell/popout_list.rs). */
-.side.drawer.pop {
-  top: auto;
-  right: auto;
-  bottom: 10px;
-  width: min(360px, calc(100% - 24px));
-  height: auto;
-  min-height: min(240px, calc(100% - 20px));
-  max-height: min(620px, calc(100% - 20px));
+/* The dock's list: a floating sidebar with the dock's corners (shell/float_list.rs). */
+.side.drawer.float {
+  top: 12px;
+  bottom: 12px;
+  left: 12px;
+  width: min(var(--side-w), calc(100% - 24px));
   border: var(--bw) solid var(--line2);
   border-radius: calc(var(--r-dock, 14px) + 4px);
   background: var(--raise);
-  box-shadow: 0 18px 50px color-mix(in srgb, var(--shadow) 45%, transparent);
-  visibility: hidden;
-  animation: none;
-  transition: left calc(var(--dur-medium, 200ms) * var(--motion)) var(--ease);
+  box-shadow: 0 14px 44px color-mix(in srgb, var(--shadow) 42%, transparent);
 }
-.side.drawer.pop.placed {
-  visibility: visible;
-  animation: pop-rise calc(180ms * var(--motion)) var(--ease) both;
-}
-@keyframes pop-rise {
-  0% {
-    transform: translateY(10px) scale(0.96);
-    opacity: 0;
-  }
-  100% {
-    transform: none;
-    opacity: 1;
-  }
+:root[data-side="right"] .side.drawer.float {
+  left: auto;
+  right: 12px;
 }
 .nv-dock .nv-item {
   height: 36px;
