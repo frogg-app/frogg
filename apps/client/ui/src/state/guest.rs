@@ -161,7 +161,11 @@ impl Guest {
 
     /// Whether its link is a new one after each start.
     pub fn link_changes(&self) -> bool {
-        self.public && self.address.is_none()
+        self.public
+            && self.address.is_none()
+            && self
+                .link()
+                .is_none_or(|l| super::guest_gone::quick_link(l.trim_start_matches("https://")))
     }
 
     pub fn link(&self) -> Option<String> {
@@ -179,6 +183,9 @@ pub struct Domain {
     /// Where the owner agrees, while that is waited for.
     pub link: Option<String>,
     pub reason: Option<String>,
+    /// The name the owner's sandbox gateway (`deploy/sandbox-gateway/`) has, when this host uses one. A sandbox
+    /// without an address on the domain then has a link there that stays the same.
+    pub connect: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -741,9 +748,13 @@ mod tests {
         assert_eq!(waiting.state, DomainState::Waiting);
         let all = guests(&json!({ "guests": [
             { "id": "a", "public": true, "address": "shop.example.com" },
-            { "id": "b", "public": true }, { "id": "c" } ] }));
+            { "id": "b", "public": true }, { "id": "c" },
+            { "id": "d", "public": true, "url": "https://calm-river.trycloudflare.com" },
+            { "id": "e", "public": true, "url": "https://sandbox.example.com/connect/e" } ] }));
         let changes: Vec<_> = all.iter().map(Guest::link_changes).collect();
-        assert_eq!(changes, [false, true, false]);
+        assert_eq!(changes, [false, true, false, true, false]);
+        let through = d(json!({ "state": "none", "connect": "sandbox.example.com" }));
+        assert!(!through.connected() && through.connect.is_some());
         assert_eq!(
             left(&json!({ "left": ["the DNS record x", 1] })),
             ["the DNS record x"]

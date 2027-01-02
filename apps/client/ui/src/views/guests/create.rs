@@ -558,7 +558,10 @@ pub fn SandboxDialog() -> impl IntoView {
                 </div>
             </Show>
             <Show when=move || public.get() && found.with(|f| matches!(f, Some(Ok(_)))) && !fixed.get()>
-                <span class="gst-hint">{super::LINK_CHANGES}</span>
+                <span class="gst-hint">{move || {
+                    let stays = found.with(|f| matches!(f, Some(Ok(f)) if f.domain.connect.is_some()));
+                    if stays { "Its link stays the same when the sandbox or Frogg restarts." } else { super::LINK_CHANGES }
+                }}</span>
             </Show>
             <div class="gst-foot">
                 {move || act.error.get().map(|e| view! { <span class="gst-err t-mono" role="alert">{e}</span> })}

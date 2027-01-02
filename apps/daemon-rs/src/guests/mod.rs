@@ -14,6 +14,8 @@ mod clone;
 #[cfg(target_os = "linux")]
 mod cloudflare;
 #[cfg(target_os = "linux")]
+mod connect;
+#[cfg(target_os = "linux")]
 mod container;
 #[cfg(target_os = "linux")]
 mod disk;

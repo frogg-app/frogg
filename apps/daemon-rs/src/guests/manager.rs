@@ -13,6 +13,7 @@ use tokio::time::Instant;
 
 use super::accounts::{self, Cli, Secret, Source, Upstream};
 use super::cloudflare::{self, Cloudflare, Login as SignIn, Refused};
+use super::connect::Connect;
 use super::container::{self, Spec};
 use super::egress::Egress;
 use super::gateway::{self, Gateway};
@@ -451,6 +452,9 @@ impl Guests {
 
     fn domain_wire(&self) -> Value {
         let mut out = json!({ "state": "none", "domain": self.cloudflare.domain() });
+        if let Ok(Some(connect)) = Connect::load(self.records.root()) {
+            out["connect"] = json!(connect.host);
+        }
         if self.cloudflare.connected() && self.cloudflare.login() == SignIn::Idle {
             out["state"] = json!("connected");
             return out;
@@ -649,6 +653,7 @@ impl Guests {
     /// a restart of the host Docker or the network can come later than the daemon.
     async fn failed(self: &Arc<Self>, id: &str, slot: &Slot, failure: Failure) {
         let _ = container::remove(&name(id)).await;
+        self.unlink(id).await;
         let Failure { why, again } = failure;
         slot.set(State::Error { why, again });
         if !again {
@@ -671,8 +676,11 @@ impl Guests {
     async fn stop(&self, id: &str) -> Res<()> {
         let slot = self.slot(id);
         let mut running = slot.running.lock().await;
-        *running = None;
+        let ran = running.take().is_some();
         container::remove(&name(id)).await?;
+        if ran {
+            self.unlink(id).await;
+        }
         slot.set(State::Stopped);
         Ok(())
     }
@@ -684,7 +692,10 @@ impl Guests {
         self.stop(id).await?;
         let dir = self.records.dir(id);
         delete(&dir).await?;
-        let left = self.cloudflare.release(id).await;
+        let mut left = self.cloudflare.release(id).await;
+        if let Some(Ok(Some(connect))) = self.records.get(id).map(|r| self.connect(&r)) {
+            left.extend(connect.release(id).await);
+        }
         self.audit(device, "guest.remove", id);
         self.records.remove(id)?;
         let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
@@ -816,21 +827,30 @@ impl Guests {
         let listener = self.page_listener(record).await?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         servers.spawn(serve_page(listener, page));
-        let tunnel = match record.tunnel {
+        let connect = self.connect(record)?;
+        let tunnel = match record.tunnel && connect.is_none() {
             true => Some(self.tunnel(record, port, &dir).await?),
             false => None,
         };
-        let url = match &tunnel {
-            Some(tunnel) => {
-                let host = tunnel.url.trim_start_matches("https://");
+        let public = match (connect, &tunnel) {
+            (Some(connect), _) => {
+                let place = connect.tell(&record.id, port).await?;
+                servers.spawn(connect.keep_telling(record.id.clone(), port));
+                Some((place.page, place.link))
+            }
+            (None, Some(tunnel)) => Some((tunnel.url.clone(), tunnel.url.clone())),
+            (None, None) => None,
+        };
+        let url = match public {
+            Some((page, link)) => {
+                let host = page.trim_start_matches("https://");
                 if !probe::wait(host, self.settings.edge, PUBLIC_LIMIT).await {
                     return Err(format!(
-                        "The sandbox runs, but {} has not answered. A new address can take a few minutes.",
-                        tunnel.url
+                        "The sandbox runs, but {page} has not answered. A new address can take a few minutes."
                     )
                     .into());
                 }
-                tunnel.url.clone()
+                link
             }
             None => page_url(&record.id, port),
         };
@@ -840,6 +860,22 @@ impl Guests {
             start: uuid::Uuid::new_v4(),
         };
         Ok((running, url))
+    }
+
+    /// The owner's gateway, for a public sandbox that has no address of its own.
+    fn connect(&self, record: &Record) -> Res<Option<Connect>> {
+        if !record.tunnel || record.address.is_some() {
+            return Ok(None);
+        }
+        Connect::load(self.records.root())
+    }
+
+    /// Its link leads nowhere until it runs again.
+    async fn unlink(&self, id: &str) {
+        let record = self.records.get(id);
+        if let Some(Ok(Some(connect))) = record.map(|r| self.connect(&r)) {
+            connect.forget(id).await;
+        }
     }
 
     async fn tunnel(&self, record: &Record, port: u16, dir: &Path) -> Res<Tunnel> {

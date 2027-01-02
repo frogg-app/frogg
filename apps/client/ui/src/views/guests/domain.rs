@@ -96,6 +96,18 @@ pub fn DomainRow(
                 }
                 .into_any()
             }
+            DomainState::None | DomainState::Failed if d.connect.is_some() => view! {
+                <div class="gst-domain">
+                    <div class="gst-row-t">
+                        <span class="gst-domain-t"><Icon ico=Ico::Check size=14.0 />"Links stay the same"</span>
+                        <span class="gst-hint">{format!(
+                            "Public sandboxes get a link on {} that works after every restart.",
+                            d.connect.as_deref().unwrap_or_default(),
+                        )}</span>
+                    </div>
+                </div>
+            }
+            .into_any(),
             DomainState::None | DomainState::Failed => view! {
                 <div class="gst-domain">
                     <div class="gst-row-t">
