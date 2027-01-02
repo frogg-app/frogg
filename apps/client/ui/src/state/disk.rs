@@ -353,18 +353,28 @@ pub fn kind_colour(kind: &str) -> &'static str {
     }
 }
 
+/// Whether Frogg made the worktree at `path`: as the last report says, or for a new one, whether
+/// it is in a Frogg home's `worktrees` folder.
+fn frogg_owned(path: &str, known: &[Worktree]) -> bool {
+    if let Some(w) = known.iter().find(|w| w.path == path) {
+        return w.owner == "frogg";
+    }
+    let path = path.replace('\\', "/");
+    path.split_once("/.frogg")
+        .and_then(|(_, rest)| rest.split_once('/'))
+        .is_some_and(|(_, rest)| rest.starts_with("worktrees/"))
+}
+
 /// Per-category bytes from the live node set while a scan runs (the report replaces it).
 /// Build caches sit inside worktrees and projects, so this counts them both ways, like the
-/// daemon's categories.
-pub fn live_categories(nodes: &[Node]) -> HashMap<&'static str, f64> {
+/// daemon's categories. `known` is the last report's worktrees: blocks carry no owner.
+pub fn live_categories(nodes: &[Node], known: &[Worktree]) -> HashMap<&'static str, f64> {
     let mut out: HashMap<&'static str, f64> = HashMap::new();
     for n in nodes {
         let k = match n.kind.as_str() {
             "project" => "projects",
-            "worktree" if n.id.contains("/.claude/worktrees/") || n.id.contains("codex") => {
-                "agent_worktrees"
-            }
-            "worktree" => "worktrees",
+            "worktree" if frogg_owned(n.path.as_deref().unwrap_or(&n.id), known) => "worktrees",
+            "worktree" => "agent_worktrees",
             "build_cache" => "build_caches",
             "session" => "sessions",
             "docker" => "docker",
@@ -395,7 +405,8 @@ pub fn report_categories(r: &Report) -> HashMap<&'static str, f64> {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Cards {
     pub managed: f64,
-    pub reclaimable: f64,
+    /// What the Clean up tab adds up to; None until a first report says what can go.
+    pub reclaimable: Option<f64>,
     pub outside: f64,
 }
 
@@ -410,14 +421,15 @@ pub fn cards(r: &Report, now: f64) -> Cards {
     let used = r.disk.as_ref().map(|d| d.used_bytes).unwrap_or(known);
     Cards {
         managed: cat["worktrees"] + cat["sessions"] + cat["frogg_home"],
-        reclaimable: super::disk_clean::reclaimable(r, now),
+        reclaimable: Some(super::disk_clean::reclaimable(r, now)),
         outside: r.docker.as_ref().map(Docker::total).unwrap_or(0.0) + (used - known).max(0.0),
     }
 }
 
-/// Live cards from the node stream (no worktree states yet: reclaimable counts idle caches).
-pub fn live_cards(nodes: &[Node], disk: Option<&Disk>) -> Cards {
-    let cat = live_categories(nodes);
+/// Live cards from the node stream. Blocks do not say what can go, so reclaimable stays at the
+/// last report's, which is also what the Clean up tab lists meanwhile.
+pub fn live_cards(nodes: &[Node], disk: Option<&Disk>, last: Option<&Report>, now: f64) -> Cards {
+    let cat = live_categories(nodes, last.map_or(&[], |r| &r.worktrees));
     let g = |k: &str| cat.get(k).copied().unwrap_or(0.0);
     let known = g("projects")
         + g("worktrees")
@@ -428,7 +440,7 @@ pub fn live_cards(nodes: &[Node], disk: Option<&Disk>) -> Cards {
     let used = disk.map(|d| d.used_bytes).unwrap_or(known);
     Cards {
         managed: g("worktrees") + g("sessions") + g("frogg_home"),
-        reclaimable: g("build_caches"),
+        reclaimable: last.map(|r| super::disk_clean::reclaimable(r, now)),
         outside: g("docker") + (used - known).max(0.0),
     }
 }
@@ -1651,7 +1663,33 @@ mod tests {
             ],
             ..Default::default()
         };
-        assert_eq!(cards(&r, 0.0).reclaimable, 13.0);
+        assert_eq!(cards(&r, 0.0).reclaimable, Some(13.0));
+        // A scan under way keeps that number instead of adding up every build folder it meets.
+        let nodes = [node("cache:/y/target", None, "build_cache", 99.0)];
+        assert_eq!(
+            live_cards(&nodes, None, Some(&r), 0.0).reclaimable,
+            Some(13.0)
+        );
+        assert_eq!(live_cards(&nodes, None, None, 0.0).reclaimable, None);
+    }
+
+    #[test]
+    fn live_worktrees_count_for_their_owner() {
+        let known = [Worktree {
+            path: "/custom/a".into(),
+            owner: "frogg".into(),
+            ..Default::default()
+        }];
+        for (path, owned) in [
+            ("/custom/a", true),
+            ("/custom/b", false),
+            ("/home/u/.frogg/worktrees/x/slug", true),
+            ("C:\\Users\\u\\.frogg\\worktrees\\x\\slug", true),
+            ("/home/u/.frogg/discord-triage/wt", false),
+            ("/p/app/.claude/worktrees/agent", false),
+        ] {
+            assert_eq!(frogg_owned(path, &known), owned, "{path}");
+        }
     }
 
     #[test]

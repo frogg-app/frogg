@@ -89,7 +89,13 @@ pub fn CleanUp() -> impl IntoView {
                 fallback=|| view! { <div class="sto-empty faint">"Nothing to clean right now."</div> }
             >
                 <div class="sto-row sto-an-head">
-                    <span class="faint sto-small">"Open a row to pick single items."</span>
+                    <span class="faint sto-small">
+                        {move || if s.scanning.get() {
+                            "From the last scan. The list updates when this scan is done."
+                        } else {
+                            "Open a row to pick single items."
+                        }}
+                    </span>
                     <span class="sp"></span>
                     <Button label="Recommended" kind=ButtonKind::Ghost disabled=c.cleaning on_press=Callback::new(move |_| c.advise()) />
                     <Button label="All" kind=ButtonKind::Ghost disabled=c.cleaning on_press=Callback::new(move |_| tick_all(true)) />

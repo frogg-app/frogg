@@ -406,7 +406,10 @@ fn Breakdown() -> impl IntoView {
     let cats = Memo::new(move |_| {
         s.report.with(|r| match r {
             Some(r) if !s.scanning.get() => disk::report_categories(r),
-            _ => s.nodes.with(|n| disk::live_categories(n)),
+            _ => {
+                let known = r.as_ref().map_or(&[][..], |r| &r.worktrees);
+                s.nodes.with(|n| disk::live_categories(n, known))
+            }
         })
     });
     let total = move || {
@@ -484,7 +487,7 @@ fn LowSpace(on_free: Callback<()>) -> impl IntoView {
         };
         let reclaim = s.report.with(|r| {
             r.as_ref()
-                .map(|r| disk::cards(r, js_sys::Date::now()).reclaimable)
+                .and_then(|r| disk::cards(r, js_sys::Date::now()).reclaimable)
         });
         Some(view! {
             <div class="sto-banner cut cut-stroke" role="alert">
@@ -506,38 +509,54 @@ fn LowSpace(on_free: Callback<()>) -> impl IntoView {
 fn Cards() -> impl IntoView {
     let s = store();
     let c = Memo::new(move |_| {
-        if s.scanning.get() || s.report.with(|r| r.is_none()) {
-            let disk = s.status.with(|st| st.as_ref().and_then(|s| s.disk.clone()));
-            s.nodes.with(|n| disk::live_cards(n, disk.as_ref()))
-        } else {
-            s.report.with(|r| {
-                r.as_ref()
-                    .map(|r| disk::cards(r, js_sys::Date::now()))
-                    .unwrap_or_default()
-            })
-        }
+        let now = js_sys::Date::now();
+        s.report.with(|r| match r {
+            Some(r) if !s.scanning.get() => disk::cards(r, now),
+            last => {
+                let disk = s.status.with(|st| st.as_ref().and_then(|s| s.disk.clone()));
+                s.nodes
+                    .with(|n| disk::live_cards(n, disk.as_ref(), last.as_ref(), now))
+            }
+        })
     });
+    let clean = crate::state::disk_clean::store();
+    let ticked = Memo::new(move |_| {
+        s.report.with(|r| {
+            let o = crate::state::disk_clean::offer(r.as_ref()?, js_sys::Date::now());
+            Some(crate::state::disk_clean::bytes_of(&clean.chosen(&o)))
+        })
+    });
+    let reclaim_hint = move || match (ticked.get(), s.scanning.get()) {
+        (None, true) => "known once the scan is done".to_string(),
+        (None, false) => "build folders · worktrees · caches".into(),
+        (Some(_), true) => "from the last scan · updating".into(),
+        (Some(b), false) => format!("{} selected in Clean up", short(b)),
+    };
     let gib = |v: f64| v / (1024.0 * 1024.0 * 1024.0);
     let card = move |label: &'static str,
-                     hint: &'static str,
+                     hint: Signal<String>,
                      class: &'static str,
-                     get: fn(&disk::Cards) -> f64| {
+                     get: fn(&disk::Cards) -> Option<f64>| {
+        let known = Memo::new(move |_| c.with(get).is_some());
         view! {
             <div class=format!("sto-card cut cut-stroke {class}")>
                 <div class="t-label sto-card-label">{label}</div>
                 <div class="sto-card-value">
-                    <CountUp value=Signal::derive(move || gib(c.with(get))) decimals=1 />
-                    <span class="sto-card-unit">"G"</span>
+                    <Show when=move || known.get() fallback=|| "–">
+                        <CountUp value=Signal::derive(move || gib(c.with(get).unwrap_or(0.0))) decimals=1 />
+                        <span class="sto-card-unit">"G"</span>
+                    </Show>
                 </div>
                 <div class="t-mono faint sto-small">{hint}</div>
             </div>
         }
     };
+    let fixed = |t: &'static str| Signal::derive(move || t.to_string());
     view! {
         <div class="sto-cards">
-            {card("Frogg-managed", "worktrees · sessions · ~/.frogg", "", |c| c.managed)}
-            {card("Reclaimable now", "build folders · worktrees · caches", "ok", |c| c.reclaimable)}
-            {card("Not Frogg", "docker · system · other", "dim", |c| c.outside)}
+            {card("Frogg-managed", fixed("worktrees · sessions · ~/.frogg"), "", |c| Some(c.managed))}
+            {card("Reclaimable now", Signal::derive(reclaim_hint), "ok", |c| c.reclaimable)}
+            {card("Not Frogg", fixed("docker · system · other"), "dim", |c| Some(c.outside))}
         </div>
     }
 }
